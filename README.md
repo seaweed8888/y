@@ -25,7 +25,7 @@ y codex
 .\out\YHook.exe run -- pwsh
 ```
 
-`y codex` starts with Y all enabled. Codex arguments follow `codex`, for example `y codex resume`. In a wrapped session, run `to-all off` with the executable in `Y_PTY_CLI` to pause automatic approvals. Invoke `$y-to-all` to resume them. Codex app sessions use the app's approval controls.
+`y codex` starts with Codex's usual approval behavior. In the wrapped Codex terminal, submit `$y-to-all` on its own to enable Y approvals for that session. Submit `$y-to-all off` on its own to return to Codex's usual approval flow. You can opt in at launch with `y codex --to-all`. Codex arguments follow `codex`, for example `y codex resume`. Codex app sessions use the app's approval controls.
 
 Y accepts the highlighted one-time option in recognized Codex command, terminal input, network, permission grant, file-edit, and MCP menus. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and human-required checkpoints stay manual.
 

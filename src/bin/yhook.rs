@@ -8,10 +8,11 @@ fn main() -> ExitCode {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("run") => pty::run_cli(&args[1..]),
         Some("codex") if !legacy_codex_hook(&args) => {
-            if args.get(1).is_some_and(|arg| arg == "--to-all") {
+            let armed = args.get(1).is_some_and(|arg| arg == "--to-all");
+            if armed {
                 args.remove(1);
             }
-            pty::launch(&args, None, true)
+            pty::launch(&args, None, armed)
         }
         Some("to-all" | "$y-to-all") => {
             let armed = match &args[1..] {

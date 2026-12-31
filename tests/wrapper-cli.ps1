@@ -103,6 +103,5 @@ cargo install --locked --path $root --root $cargo --target-dir (Join-Path $out '
 if ($LASTEXITCODE -ne 0) { throw 'Cargo install failed.' }
 $cargoCli = Join-Path $cargo 'bin\y.exe'
 Test-YWrapper 'Cargo install y codex' $cargoCli
-Test-YWrapper 'Y all enable, disable, and clarification behavior' $cargoCli 'codex approvals "words with spaces"'
-Test-YWrapper 'Y all enabled at plain Codex launch' $cargoCli 'codex armed "words with spaces"'
+Test-YWrapper 'Y all off at launch, toggle commands, and clarification behavior' $cargoCli 'codex approvals "words with spaces"'
 Test-YWrapper 'Explicit --to-all still works' $cargoCli 'codex --to-all armed "words with spaces"'

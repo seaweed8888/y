@@ -18,12 +18,12 @@ function Assert-Manual([string]$Prompt) {
     if ([Console]::KeyAvailable) { throw "Y answered $Prompt without a user response." }
 }
 
-function Assert-Enter {
+function Assert-Approval([ConsoleKey]$Key) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (![Console]::KeyAvailable -and $timer.Elapsed.TotalSeconds -lt 5) {
         Start-Sleep -Milliseconds 20
     }
-    if (![Console]::KeyAvailable -or [Console]::ReadKey($true).Key -ne [ConsoleKey]::Enter) {
+    if (![Console]::KeyAvailable -or [Console]::ReadKey($true).Key -ne $Key) {
         throw 'Y did not submit the one-time approval.'
     }
 }
@@ -46,18 +46,26 @@ if ($Scenario -ne 'launch') {
         'Press enter to confirm or esc to cancel'
     )
 
-    if ($Scenario -eq 'approvals') {
-        Set-YAll @('to-all', 'off') 'off'
-    }
     Show-Prompt $approval
     if ($Scenario -eq 'approvals') {
-        Assert-Manual 'the approval while disarmed'
-        Set-YAll @('to-all') 'on'
+        Assert-Manual 'the approval before opting in'
+        Set-YAll @('$y-to-all') 'on'
     }
-    Assert-Enter
+    Assert-Approval Y
     Show-Prompt $approval
-    Assert-Enter
+    Assert-Approval Y
     Assert-Manual 'a third approval without a redraw'
+
+    $command = 1..16 | ForEach-Object { "Write-Output 'Approved test command line $_'" }
+    Show-Prompt (@('Working 00', $approval[0], 'Environment: local', 'Reason: Read the report') +
+        $command + $approval[2..($approval.Length - 1)])
+    for ($i = 1; $i -le 24; $i++) {
+        [Console]::SetCursorPosition(0, 0)
+        [Console]::Write(('Working {0:D2}' -f $i))
+        Start-Sleep -Milliseconds 25
+    }
+    if (![Console]::KeyAvailable) { throw 'An unrelated status redraw delayed the approval.' }
+    Assert-Approval Y
 
     Show-Prompt @(
         'Would you like to grant these permissions?'
@@ -68,7 +76,7 @@ if ($Scenario -ne 'launch') {
         '  4. No, continue without permissions (d)'
         'Press enter to confirm or esc to cancel'
     )
-    Assert-Enter
+    Assert-Approval Y
     Show-Prompt @(
         'Field 1/1'
         'Allow this request?'
@@ -76,7 +84,7 @@ if ($Scenario -ne 'launch') {
         '  2. Cancel  Cancel this tool call'
         'enter to submit | esc to cancel'
     )
-    Assert-Enter
+    Assert-Approval Enter
 
     Show-Prompt @(
         'Which header do you prefer?'
@@ -86,11 +94,11 @@ if ($Scenario -ne 'launch') {
     )
     Assert-Manual 'the multiple-choice question'
 
-    Set-YAll @('to-all', 'off') 'off'
+    Set-YAll @('$y-to-all', 'off') 'off'
     Show-Prompt $approval
     Assert-Manual 'the approval after disarming'
     Set-YAll @('$y-to-all') 'on'
-    Assert-Enter
+    Assert-Approval Y
 }
 
 [Console]::WriteLine('Y_WRAPPER_TEST_PASSED')

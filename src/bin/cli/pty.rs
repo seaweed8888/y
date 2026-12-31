@@ -22,10 +22,21 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(1);
 const FRAME_SETTLE: Duration = Duration::from_millis(125);
 const APPROVAL_REPEAT: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(25);
+const ENABLE_COMMAND: &[u8] = b"$y-to-all";
+const DISABLE_COMMAND: &[u8] = b"$y-to-all off";
+const PASTE_START: &[u8; 6] = b"\x1b[200~";
+const PASTE_END: &[u8; 6] = b"\x1b[201~";
+const LOCAL_COMMANDS: [(&[u8], bool); 4] = [
+    (ENABLE_COMMAND, true),
+    (DISABLE_COMMAND, false),
+    (b"\x1b[200~$y-to-all\x1b[201~", true),
+    (b"\x1b[200~$y-to-all off\x1b[201~", false),
+];
 
 struct Input {
     writer: Option<Box<dyn Write + Send>>,
     armed: bool,
+    command_pending: bool,
     manual_at: Option<Instant>,
 }
 
@@ -34,6 +45,130 @@ impl Input {
         let writer = self.writer.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         writer.write_all(bytes)?;
         writer.flush()
+    }
+}
+
+#[derive(Default)]
+struct LocalCommands {
+    pending: Vec<u8>,
+    forwarding_line: bool,
+    recent: [u8; 6],
+    pasting: bool,
+    skip_lf: bool,
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::{Input, LocalCommands};
+
+    #[test]
+    fn toggles_only_on_standalone_submissions_and_keeps_the_setting() {
+        let mut input = Input {
+            writer: Some(Box::new(std::io::sink())),
+            armed: false,
+            command_pending: false,
+            manual_at: None,
+        };
+        let mut commands = LocalCommands::default();
+        commands.forward(&mut input, b"\x1b[19;").unwrap();
+        commands.forward(&mut input, b"4R").unwrap();
+        input.writer = None;
+        commands.forward(&mut input, b"$y-to-").unwrap();
+        assert!(input.command_pending);
+        commands.forward(&mut input, b"all\r\n").unwrap();
+        assert!(input.armed);
+        assert!(!input.command_pending);
+        input.writer = Some(Box::new(std::io::sink()));
+        commands.forward(&mut input, b"ordinary message\r").unwrap();
+        commands
+            .forward(&mut input, b"$y-to-all off please\r")
+            .unwrap();
+        commands
+            .forward(&mut input, b"\x1b[200~text\r$y-to-all off\r\x1b[201~\r")
+            .unwrap();
+        assert!(input.armed);
+        input.writer = None;
+        commands
+            .forward(&mut input, b"\x1b[200~$y-to-all off\x1b[201~\r")
+            .unwrap();
+        assert!(!input.armed);
+        assert!(!input.command_pending);
+    }
+}
+
+impl LocalCommands {
+    fn forward(&mut self, input: &mut Input, bytes: &[u8]) -> io::Result<()> {
+        let mut output = Vec::with_capacity(bytes.len());
+        for &byte in bytes {
+            if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
+                continue;
+            }
+            self.recent.rotate_left(1);
+            self.recent[5] = byte;
+            if &self.recent == PASTE_START {
+                self.pasting = true;
+            } else if &self.recent == PASTE_END {
+                self.pasting = false;
+            }
+            if matches!(byte, b'\r' | b'\n') && !self.pasting {
+                if let Some((_, armed)) = LOCAL_COMMANDS
+                    .iter()
+                    .find(|(command, _)| *command == self.pending)
+                {
+                    input.armed = *armed;
+                    input.manual_at = None;
+                    self.skip_lf = byte == b'\r';
+                    set_approval_title(*armed);
+                    self.pending.clear();
+                } else {
+                    output.append(&mut self.pending);
+                    output.push(byte);
+                }
+                self.forwarding_line = false;
+            } else if self.forwarding_line {
+                output.push(byte);
+            } else {
+                // Hold a possible toggle so its y cannot approve a displayed menu.
+                self.pending.push(byte);
+                if LOCAL_COMMANDS
+                    .iter()
+                    .any(|(command, _)| command.starts_with(&self.pending))
+                {
+                    continue;
+                }
+                // Terminal reports can arrive before any user has typed into Codex.
+                if let Some(csi) = self.pending.strip_prefix(b"\x1b[") {
+                    let parameter = |byte: &u8| (0x20..=0x3f).contains(byte);
+                    if csi.len() < 32 && csi.iter().all(parameter) {
+                        continue;
+                    }
+                    if csi.split_last().is_some_and(|(last, prefix)| {
+                        (0x40..=0x7e).contains(last) && prefix.iter().all(parameter)
+                    }) {
+                        output.append(&mut self.pending);
+                        continue;
+                    }
+                }
+                output.append(&mut self.pending);
+                self.forwarding_line = true;
+            }
+        }
+        input.command_pending = !self.pending.is_empty();
+        if output.is_empty() {
+            Ok(())
+        } else {
+            input.write(&output)
+        }
+    }
+}
+
+fn set_approval_title(_armed: bool) {
+    #[cfg(windows)]
+    if io::stdout().is_terminal() {
+        use windows_sys::Win32::System::Console::SetConsoleTitleW;
+        let title = if _armed { "Y all on" } else { "Y all off" };
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { SetConsoleTitleW(wide.as_ptr()) };
     }
 }
 
@@ -105,6 +240,7 @@ fn run(
     let input = Arc::new(Mutex::new(Input {
         writer: Some(pair.master.take_writer()?),
         armed,
+        command_pending: false,
         manual_at: None,
     }));
 
@@ -128,13 +264,20 @@ fn run(
     }
     {
         let input = Arc::clone(&input);
+        let codex = args.first().is_some_and(|program| program == "codex");
         thread::spawn(move || {
             let mut stdin = io::stdin().lock();
             let mut buffer = [0u8; 4096];
+            let mut controls = LocalCommands::default();
             while let Ok(count @ 1..) = stdin.read(&mut buffer) {
                 let mut input = input.lock().unwrap();
                 input.manual_at = Some(Instant::now());
-                if input.write(&buffer[..count]).is_err() {
+                let result = if codex {
+                    controls.forward(&mut input, &buffer[..count])
+                } else {
+                    input.write(&buffer[..count])
+                };
+                if result.is_err() {
                     break;
                 }
             }
@@ -161,6 +304,7 @@ fn run(
 
     let mut last_sent = None;
     let mut checked = None;
+    let mut observed = None;
     let result = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.exit_code()),
@@ -192,28 +336,45 @@ fn run(
         {
             let frame = display.lock().unwrap();
             let mut input = input.lock().unwrap();
-            if !input.armed {
+            if !input.armed || input.command_pending {
                 checked = None;
-            } else if checked != Some(frame.updated) && frame.updated.elapsed() >= FRAME_SETTLE {
-                checked = Some(frame.updated);
-                match prompt::recognize(frame.parser.screen(), yes_prompt) {
-                    Some((key, reply)) => {
-                        let repeat = last_sent
-                            .as_ref()
-                            .filter(|(previous, _)| previous == &key)
-                            .map(|(_, sent)| *sent);
-                        // An identical queued approval can keep the same menu on screen.
-                        let eligible =
-                            repeat.is_none_or(|sent| reply == b"\r" && frame.updated > sent);
-                        if eligible && input.manual_at.is_none_or(|at| at < frame.updated) {
-                            if repeat.is_some_and(|sent| sent.elapsed() < APPROVAL_REPEAT) {
-                                checked = None;
-                            } else if input.write(reply).is_ok() {
-                                last_sent = Some((key, Instant::now()));
+                observed = None;
+            } else {
+                if checked != Some(frame.updated) {
+                    checked = Some(frame.updated);
+                    let candidate = prompt::recognize(frame.parser.screen(), yes_prompt);
+                    // Status redraws outside the menu must not restart its settling time.
+                    if observed
+                        .as_ref()
+                        .is_none_or(|(previous, _)| previous != &candidate)
+                    {
+                        observed = Some((candidate, Instant::now()));
+                    }
+                }
+                if let Some((candidate, since)) = &observed
+                    && since.elapsed() >= FRAME_SETTLE
+                {
+                    match candidate {
+                        Some((key, reply)) => {
+                            let repeat = last_sent
+                                .as_ref()
+                                .filter(|(previous, _)| previous == key)
+                                .map(|(_, sent)| *sent);
+                            // An identical queued approval can keep the same menu on screen.
+                            let eligible = repeat.is_none_or(|sent| {
+                                matches!(*reply, b"y" | b"\r")
+                                    && frame.updated > sent
+                                    && sent.elapsed() >= APPROVAL_REPEAT
+                            });
+                            if eligible
+                                && input.manual_at.is_none_or(|at| at < frame.updated)
+                                && input.write(reply).is_ok()
+                            {
+                                last_sent = Some((key.clone(), Instant::now()));
                             }
                         }
+                        None => last_sent = None,
                     }
-                    None => last_sent = None,
                 }
             }
         }
@@ -425,6 +586,8 @@ pub fn set_armed(enabled: bool) -> io::Result<bool> {
 
 struct RawTerminal {
     #[cfg(windows)]
+    input: Option<(windows_sys::Win32::Foundation::HANDLE, u32)>,
+    #[cfg(windows)]
     output: Option<(windows_sys::Win32::Foundation::HANDLE, u32)>,
 }
 
@@ -433,24 +596,33 @@ impl RawTerminal {
         if !io::stdin().is_terminal() {
             return Ok(None);
         }
-        terminal::enable_raw_mode()?;
         #[cfg(not(windows))]
-        return Ok(Some(Self {}));
-
+        {
+            terminal::enable_raw_mode()?;
+            Ok(Some(Self {}))
+        }
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::Console::{
-                ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
-                ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE,
-                STD_OUTPUT_HANDLE, SetConsoleMode,
+                DISABLE_NEWLINE_AUTO_RETURN, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+                ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+                ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WRAP_AT_EOL_OUTPUT, GetConsoleMode,
+                GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
             };
-            let mut guard = Self { output: None };
+            let mut guard = Self {
+                input: None,
+                output: None,
+            };
             unsafe {
                 let input = GetStdHandle(STD_INPUT_HANDLE);
                 let mut previous = 0;
-                if GetConsoleMode(input, &mut previous) == 0
-                    || SetConsoleMode(input, previous | ENABLE_VIRTUAL_TERMINAL_INPUT) == 0
-                {
+                if GetConsoleMode(input, &mut previous) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                guard.input = Some((input, previous));
+                let raw_input =
+                    previous & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+                if SetConsoleMode(input, raw_input | ENABLE_VIRTUAL_TERMINAL_INPUT) == 0 {
                     return Err(io::Error::last_os_error());
                 }
                 if io::stdout().is_terminal() {
@@ -459,9 +631,14 @@ impl RawTerminal {
                         return Err(io::Error::last_os_error());
                     }
                     guard.output = Some((output, previous));
+                    // Match VT wrapping when a redraw reaches the rightmost column.
                     if SetConsoleMode(
                         output,
-                        previous | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+                        previous
+                            | ENABLE_PROCESSED_OUTPUT
+                            | ENABLE_WRAP_AT_EOL_OUTPUT
+                            | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                            | DISABLE_NEWLINE_AUTO_RETURN,
                     ) == 0
                     {
                         return Err(io::Error::last_os_error());
@@ -476,11 +653,12 @@ impl RawTerminal {
 impl Drop for RawTerminal {
     fn drop(&mut self) {
         #[cfg(windows)]
-        if let Some((handle, mode)) = self.output {
+        for (handle, mode) in [self.output, self.input].into_iter().flatten() {
             unsafe {
                 windows_sys::Win32::System::Console::SetConsoleMode(handle, mode);
             }
         }
+        #[cfg(not(windows))]
         let _ = terminal::disable_raw_mode();
     }
 }
