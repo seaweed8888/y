@@ -3,12 +3,44 @@ param(
     [ValidateSet('Codex', 'Claude')]
     [string[]]$Agent = @('Codex', 'Claude'),
     [switch]$Remove,
+    [switch]$Cli,
     [string]$ManagedFrom,
     [string]$SkillSource
 )
 
 $ErrorActionPreference = 'Stop'
-$hook = Join-Path $PSScriptRoot 'out\YHook.exe'
+
+function Get-BinaryHash([string]$Path) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            [Convert]::ToBase64String($hash.ComputeHash($stream))
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $hash.Dispose()
+    }
+}
+
+$bin = Join-Path $PSScriptRoot 'out'
+$portableCli = Join-Path $bin 'y.exe'
+$portableBundle = Test-Path -LiteralPath (Join-Path $bin 'y-desktop.exe') -PathType Leaf
+if ($Cli) {
+    if (!$Remove -and (!$portableBundle -or !(Test-Path -LiteralPath $portableCli -PathType Leaf))) {
+        throw 'Run setup.ps1 -Cli from the extracted Y-Windows.zip bundle.'
+    }
+    if ($bin.Contains(';')) { throw 'Extract the Y bundle to a folder without semicolons.' }
+    if ($PSCmdlet.ShouldProcess($bin, 'Update PATH for this PowerShell session')) {
+        $pathEntries = @($env:Path -split ';' | Where-Object { $_ -ne $bin })
+        if (!$Remove) { $pathEntries = @($bin) + $pathEntries }
+        $env:Path = $pathEntries -join ';'
+    }
+    return
+}
+if (!$ManagedFrom -and $portableBundle) { $ManagedFrom = $portableCli }
+$hook = Join-Path $bin 'YHook.exe'
 if ($ManagedFrom) {
     if (!$env:LOCALAPPDATA) { throw 'Windows LocalAppData is unavailable.' }
     $managed = Join-Path $env:LOCALAPPDATA 'Y'
@@ -18,7 +50,7 @@ if ($ManagedFrom) {
         if ($existing -and ((Get-Item -LiteralPath $hook).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Managed hook path is a link. $hook"
         }
-        $sameBinary = $existing -and ((Get-FileHash -LiteralPath $hook).Hash -eq (Get-FileHash -LiteralPath $ManagedFrom).Hash)
+        $sameBinary = $existing -and ((Get-BinaryHash $hook) -ceq (Get-BinaryHash $ManagedFrom))
         if (!$sameBinary -and $PSCmdlet.ShouldProcess($hook, 'Install the per-user Y hook executable')) {
             [IO.Directory]::CreateDirectory($managed) | Out-Null
             $staged = Join-Path $managed ('.y-' + [Guid]::NewGuid().ToString('N') + '.tmp')

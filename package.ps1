@@ -5,20 +5,14 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $out = Join-Path $PSScriptRoot 'out'
 $entries = [ordered]@{
-    'y-windows/SKILL.md' = '.agents/skills/y-windows/SKILL.md'
-    'y-to-all/SKILL.md' = '.agents/skills/y-to-all/SKILL.md'
     'y-windows/LICENSE' = 'LICENSE'
-    'y-windows/setup.ps1' = 'setup.ps1'
-    'y-windows/out/Y.exe' = 'out/Y.exe'
-    'y-windows/out/YHook.exe' = 'out/YHook.exe'
+    'y-windows/out/y.exe' = 'out/YHook.exe'
+    'y-windows/out/y-desktop.exe' = 'out/Y.exe'
 }
-if ($WinGet) {
-    # WinGet can add the executable directory to PATH instead of making alias links.
-    $entries = [ordered]@{
-        'y-windows/LICENSE' = 'LICENSE'
-        'y-windows/out/y.exe' = 'out/YHook.exe'
-        'y-windows/out/y-desktop.exe' = 'out/Y.exe'
-    }
+if (!$WinGet) {
+    $entries['y-windows/SKILL.md'] = '.agents/skills/y-windows/SKILL.md'
+    $entries['y-to-all/SKILL.md'] = '.agents/skills/y-to-all/SKILL.md'
+    $entries['y-windows/setup.ps1'] = 'setup.ps1'
 }
 foreach ($source in $entries.Values) {
     if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $source) -PathType Leaf)) {

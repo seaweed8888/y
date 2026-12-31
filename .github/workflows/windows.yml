@@ -2,7 +2,7 @@ name: Windows CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
 
 permissions:
@@ -25,12 +25,19 @@ jobs:
         run: .\build.ps1 -Test
       - name: Verify installed CLI setup
         run: .\tests\setup-cli.ps1
-      - name: Package the Windows skill
+      - name: Generate packages and manifests
         run: |
-          .\package.ps1
-          Expand-Archive -LiteralPath .\out\Y-Windows.zip -DestinationPath .\out\download
+          $version = (Select-String -LiteralPath .\Cargo.toml -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
+          .\release-packages.ps1 -Version $version
+      - name: Verify y codex and Y all
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+        run: .\tests\wrapper-cli.ps1
+      - name: Unpack the Windows skill
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: Expand-Archive -LiteralPath .\out\Y-Windows.zip -DestinationPath .\out\download
       - name: Upload the Windows skill
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: Y-Windows

@@ -14,9 +14,11 @@ Cargo builds from source and requires Rust, the MSVC build tools, and the Window
 
 Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
 
+If you downloaded `Y-Windows.zip` directly, extract it and open PowerShell in the `y-windows` folder. Run `.\setup.ps1 -Cli` to put the bundled `y.exe` on PATH for that PowerShell session. Package-manager installs put `y` on PATH for future terminals.
+
 ## Wrap a terminal program
 
-Run Y in a regular console or inside VS Code's integrated terminal.
+Run `y codex` in a regular console or inside VS Code's integrated terminal to start Codex inside Y. Codex must already be installed and available on PATH.
 
 ```powershell
 y codex
@@ -68,7 +70,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 ## Verify changes
 
-Windows CI checks Rust formatting, runs the unit tests, exercises CLI setup against isolated agent settings, and builds the release binaries. On an interactive Windows desktop, quit Y and run the smoke test after building.
+Windows CI checks Rust formatting and unit tests, verifies CLI setup, and tests `y codex` and Y all using a simulated Codex session. It checks the Scoop and WinGet packages and a fresh Cargo install. On an interactive Windows desktop, quit Y and run the smoke test after building.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1

@@ -19,8 +19,8 @@ $skill = Join-Path $profile '.agents\skills\y-windows\SKILL.md'
 [IO.File]::WriteAllText($codexFile, '{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"existing"}]}]}}')
 [IO.File]::WriteAllText($claudeFile, '{"preserve":"existing"}')
 
-function Invoke-Y([string]$Arguments) {
-    $info = [Diagnostics.ProcessStartInfo]::new($Cli, $Arguments)
+function Invoke-Setup([string]$Arguments, [string]$Executable = $Cli) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
     $info.UseShellExecute = $false
     $info.EnvironmentVariables['USERPROFILE'] = $profile
     $info.EnvironmentVariables['CODEX_HOME'] = $codex
@@ -39,12 +39,13 @@ function Invoke-Y([string]$Arguments) {
     }
 }
 
-Invoke-Y 'setup codex --no-start'
+Invoke-Setup 'setup codex --no-start'
 $hook = Join-Path $appData 'Y\YHook.exe'
 if (!(Test-Path -LiteralPath $skill -PathType Leaf) -or !(Test-Path -LiteralPath $hook -PathType Leaf)) {
     throw 'The embedded skill or stable hook was not installed.'
 }
-if ((Get-FileHash -LiteralPath $hook).Hash -ne (Get-FileHash -LiteralPath $Cli).Hash) {
+$cliHash = (Get-FileHash -LiteralPath $Cli).Hash
+if ((Get-FileHash -LiteralPath $hook).Hash -ne $cliHash) {
     throw 'The stable hook differs from the installed CLI.'
 }
 $original = [IO.File]::ReadAllText($codexFile)
@@ -63,7 +64,7 @@ if ($invocation -cne ("& '" + $hook.Replace("'", "''") + "' codex; exit " + '$LA
 
 $config.hooks.PermissionRequest[1].hooks[0].command = $legacyCommand
 [IO.File]::WriteAllText($codexFile, ($config | ConvertTo-Json -Depth 100))
-Invoke-Y 'setup codex --no-start'
+Invoke-Setup 'setup codex --no-start'
 if ([IO.File]::ReadAllText($codexFile) -cne $original) {
     throw 'Codex setup did not replace the legacy hook in place.'
 }
@@ -72,22 +73,44 @@ if ((Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json).hooks) {
 }
 
 [IO.File]::AppendAllText($skill, "`nUser edit.`n")
-Invoke-Y 'setup codex --no-start'
+Invoke-Setup 'setup codex --no-start'
 if ([IO.File]::ReadAllText($codexFile) -cne $original -or [IO.File]::ReadAllText($skill) -notlike '*User edit.*') {
     throw 'Repeating setup changed an existing hook or user-edited skill.'
 }
-Invoke-Y 'setup claude --no-start'
+$setup = Join-Path $root 'setup.ps1'
+$withoutFileHash = @"
+function Get-FileHash { throw 'Get-FileHash is unavailable for this test.' }
+& '$($setup.Replace("'", "''"))' -Agent Codex -ManagedFrom '$($Cli.Replace("'", "''"))'
+"@
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($withoutFileHash))
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$setupArguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+[IO.File]::SetLastWriteTimeUtc($hook, [DateTime]::UtcNow.AddYears(-1))
+$lastWrite = [IO.File]::GetLastWriteTimeUtc($hook)
+Invoke-Setup $setupArguments $windowsPowerShell
+if ([IO.File]::GetLastWriteTimeUtc($hook) -ne $lastWrite) {
+    throw 'Setup replaced an identical hook without Get-FileHash.'
+}
+$oldHook = [IO.File]::ReadAllBytes($hook)
+$oldHook[0] = $oldHook[0] -bxor 1
+[IO.File]::WriteAllBytes($hook, $oldHook)
+Invoke-Setup $setupArguments $windowsPowerShell
+if ((Get-FileHash -LiteralPath $hook).Hash -ne $cliHash) {
+    throw 'Setup did not replace a changed hook without Get-FileHash.'
+}
+
+Invoke-Setup 'setup claude --no-start'
 $config = Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json
 if ($config.hooks.PermissionRequest[0].hooks[0].command -cne ($legacyCommand -replace ' codex$', ' claude')) {
     throw 'Claude is not using the shared stable hook.'
 }
 
-Invoke-Y 'setup codex --remove'
+Invoke-Setup 'setup codex --remove'
 $config = Get-Content -LiteralPath $codexFile -Raw | ConvertFrom-Json
 if ($config.hooks.PermissionRequest.Count -ne 1 -or $config.hooks.PermissionRequest[0].hooks[0].command -cne 'existing') {
     throw 'Codex removal changed an unrelated hook.'
 }
-Invoke-Y 'setup claude --remove'
+Invoke-Setup 'setup claude --remove'
 $config = Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json
 if ($config.hooks.PermissionRequest -or $config.preserve -cne 'existing') {
     throw 'Claude removal changed unrelated configuration.'
