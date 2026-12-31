@@ -297,15 +297,17 @@ impl Model {
 
     pub fn toggle_repeat(&mut self, key: u64, now: Instant) {
         if !self.paused
-            && let Some(session) = self.sessions.iter_mut().find(|s| {
-                s.key == key && !s.ended && matches!(s.agent.as_str(), "codex" | "claude")
-            })
+            && let Some(session) = self.sessions.iter_mut().find(|s| s.key == key && !s.ended)
         {
-            session.repeat_since = if session.repeat_since.is_none() {
-                Some(now)
-            } else {
-                None
-            };
+            match session.agent.as_str() {
+                "local" => {
+                    self.y_all_since = self.y_all_since.is_none().then_some(now);
+                }
+                "codex" | "claude" => {
+                    session.repeat_since = session.repeat_since.is_none().then_some(now);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -423,6 +425,12 @@ mod tests {
         assert!(!model.enable_y_all(now));
         model.set_paused(false);
         assert!(model.receive(5, approval("local", "five"), now));
+        assert!(model.next_repeat().is_none());
+
+        let local = model.request(5).unwrap().session;
+        model.toggle_repeat(local, now);
+        assert_eq!(model.next_repeat(), Some(now + Duration::from_secs(1)));
+        model.toggle_repeat(local, now);
         assert!(model.next_repeat().is_none());
     }
 

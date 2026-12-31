@@ -583,7 +583,7 @@ impl App {
                 if on {
                     "On for local Y requests."
                 } else {
-                    "Run y to-all to enable."
+                    "Turn on here or run y to-all."
                 }
                 .into()
             } else if on {
@@ -835,7 +835,11 @@ impl App {
             }
             D_REPEAT => {
                 if let Some(key) = self.session {
+                    let before = self.model.y_all_since;
                     self.model.toggle_repeat(key, Instant::now());
+                    if self.model.y_all_since != before {
+                        self.tray_icon(NIM_MODIFY);
+                    }
                 }
             }
             D_COPY => {

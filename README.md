@@ -1,6 +1,6 @@
 # Y
 
-Y wraps interactive terminal programs. The Windows tray handles direct requests and offers optional legacy agent integration.
+Y wraps interactive terminal programs. The Windows tray handles direct requests and offers optional legacy agent integration. See [FUNCTIONALITY.md](FUNCTIONALITY.md) for commands, approval behavior, and verification.
 
 ## Install from the CLI
 
@@ -10,7 +10,7 @@ Y wraps interactive terminal programs. The Windows tray handles direct requests 
 | Scoop | `scoop install https://github.com/seaweed8888/y/releases/latest/download/y-windows.json` |
 | WinGet | `winget install --exact --id Seaweed8888.Y` once the package is listed in the community source |
 
-Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.0.1`.
+Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.0.2`.
 
 Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
 

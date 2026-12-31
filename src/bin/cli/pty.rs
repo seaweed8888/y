@@ -13,15 +13,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::terminal;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+#[cfg(not(windows))]
+use rustix::termios::{self, OptionalActions};
 
 const CONTROL: &str = "Y_PTY_CONTROL";
 const CLI: &str = "Y_PTY_CLI";
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(1);
 const FRAME_SETTLE: Duration = Duration::from_millis(125);
-const APPROVAL_REPEAT: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(25);
+const IDLE_TICK: Duration = Duration::from_millis(100);
+const STARTUP: Duration = Duration::from_millis(500);
 const TOGGLE: &[u8] = b"$y-to-all";
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -31,6 +33,7 @@ struct Input {
     armed: bool,
     command_pending: bool,
     manual_at: Option<Instant>,
+    pending_escape: Option<Instant>,
 }
 
 impl Input {
@@ -39,12 +42,25 @@ impl Input {
         writer.write_all(bytes)?;
         writer.flush()
     }
+
+    fn flush_idle_escape(&mut self) -> io::Result<()> {
+        if self
+            .pending_escape
+            .is_some_and(|since| since.elapsed() >= IDLE_TICK)
+        {
+            self.pending_escape = None;
+            self.write(b"\x1b")?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 struct LocalCommands {
     word: Vec<u8>,
     escape: Vec<u8>,
+    deferred_escape: bool,
+    output: Vec<u8>,
     awaiting_option: bool,
     has_message: bool,
     toggle: Option<bool>,
@@ -55,14 +71,19 @@ struct LocalCommands {
 
 impl LocalCommands {
     fn forward(&mut self, input: &mut Input, bytes: &[u8]) -> io::Result<()> {
-        let mut output = Vec::with_capacity(bytes.len());
-        for &byte in bytes {
+        let mut output = std::mem::take(&mut self.output);
+        output.clear();
+        if self.deferred_escape && self.escape == b"\x1b" && input.pending_escape.take().is_none() {
+            self.deferred_escape = false;
+        }
+        for (offset, &byte) in bytes.iter().enumerate() {
             if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
                 continue;
             }
-            if self.forward_escape(byte, &mut output) {
+            let csi = bytes.get(offset + 1).is_none_or(|&next| next == b'[');
+            let Some(byte) = self.forward_escape(byte, csi, &mut output) else {
                 continue;
-            }
+            };
 
             if !self.pasting {
                 match byte {
@@ -70,14 +91,12 @@ impl LocalCommands {
                         self.finish_word(&mut output);
                         self.finish_option();
                         if self.multiple {
-                            eprintln!(
-                                "Y: Multiple permission commands in one prompt. Submit each command separately."
-                            );
+                            report_duplicate_directives();
                             self.skip_lf = byte == b'\r';
                         } else if let Some(armed) = self.toggle {
                             input.armed = armed;
                             input.manual_at = None;
-                            set_approval_title(armed);
+                            set_terminal_title(if armed { "Y all on" } else { "Y all off" });
                             if self.has_message {
                                 output.push(byte);
                             }
@@ -126,13 +145,16 @@ impl LocalCommands {
             self.has_message |= !byte.is_ascii_whitespace() && !byte.is_ascii_control();
         }
 
+        input.pending_escape = (self.deferred_escape && self.escape == b"\x1b").then(Instant::now);
         input.command_pending =
             !self.word.is_empty() || self.awaiting_option || self.toggle.is_some();
-        if output.is_empty() {
+        let result = if output.is_empty() {
             Ok(())
         } else {
             input.write(&output)
-        }
+        };
+        self.output = output;
+        result
     }
 
     fn finish_word(&mut self, output: &mut Vec<u8>) -> bool {
@@ -179,42 +201,70 @@ impl LocalCommands {
         self.multiple = false;
     }
 
-    fn forward_escape(&mut self, byte: u8, output: &mut Vec<u8>) -> bool {
+    fn forward_escape(&mut self, byte: u8, csi: bool, output: &mut Vec<u8>) -> Option<u8> {
         if byte == b'\x1b' {
+            if self.deferred_escape {
+                output.append(&mut self.escape);
+            }
+            self.deferred_escape =
+                csi && (!self.word.is_empty() || self.awaiting_option || self.toggle.is_some());
             self.finish_word(output);
             self.escape.clear();
             self.escape.push(byte);
-            output.push(byte);
-            return true;
+            if !self.deferred_escape {
+                output.push(byte);
+            }
+            return None;
         }
         if self.escape.is_empty() {
-            return false;
+            return Some(byte);
         }
         if self.escape == b"\x1b" && byte != b'[' {
+            if std::mem::take(&mut self.deferred_escape) {
+                output.push(b'\x1b');
+            }
             if !self.pasting {
                 self.clear_submission();
             }
             self.escape.clear();
-            return false;
+            return Some(byte);
         }
 
         self.escape.push(byte);
-        output.push(byte);
+        if !self.deferred_escape {
+            output.push(byte);
+        }
         if self.escape.len() < 32
             && self.escape[2..]
                 .iter()
                 .all(|byte| (0x20..=0x3f).contains(byte))
         {
-            return true;
+            return None;
         }
 
+        if std::mem::take(&mut self.deferred_escape) {
+            // ConPTY encodes Enter as CSI Vk;Sc;Uc;Kd;Cs;Rc _. Keep modified keys intact.
+            if let Some(key) = self.escape.strip_suffix(b"_") {
+                let fields: Vec<_> = key[2..].split(|&byte| byte == b';').collect();
+                if let [b"13", _, b"0" | b"13", b"1", modifiers, _] = fields.as_slice()
+                    && std::str::from_utf8(modifiers)
+                        .ok()
+                        .and_then(|flags| flags.parse::<u32>().ok())
+                        .is_some_and(|flags| flags & 0x1f == 0)
+                {
+                    self.escape.clear();
+                    return Some(b'\r');
+                }
+            }
+            output.extend_from_slice(&self.escape);
+        }
         match self.escape.as_slice() {
             PASTE_START => self.pasting = true,
             PASTE_END => self.pasting = false,
             _ => {}
         }
         self.escape.clear();
-        true
+        None
     }
 }
 
@@ -247,6 +297,7 @@ mod command_tests {
             armed: false,
             command_pending: false,
             manual_at: None,
+            pending_escape: None,
         };
         let mut commands = LocalCommands::default();
 
@@ -296,6 +347,7 @@ mod command_tests {
             armed: false,
             command_pending: false,
             manual_at: None,
+            pending_escape: None,
         };
         let mut commands = LocalCommands::default();
         commands
@@ -318,29 +370,85 @@ mod command_tests {
             .unwrap();
         assert!(input.armed);
     }
+
+    #[test]
+    fn handles_windows_enter_on_local_commands_without_consuming_modified_keys() {
+        let capture = Capture::default();
+        let sent = Arc::clone(&capture.0);
+        let mut input = Input {
+            writer: Some(Box::new(capture)),
+            armed: false,
+            command_pending: false,
+            manual_at: None,
+            pending_escape: None,
+        };
+        let mut commands = LocalCommands::default();
+        let enter = b"\x1b[13;28;13;1;288;1_";
+        for split in 0..=enter.len() {
+            commands.forward(&mut input, b"$y-to-all").unwrap();
+            commands.forward(&mut input, &enter[..split]).unwrap();
+            commands.forward(&mut input, &enter[split..]).unwrap();
+            assert!(input.armed, "Enter split at byte {split}");
+            assert!(!input.command_pending);
+            commands.forward(&mut input, b"$y-to-all off\r").unwrap();
+        }
+        commands.forward(&mut input, b"$y-to-all\r").unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+
+        commands
+            .forward(&mut input, b"$y-to-all off\x1b[13;28;13;1;16;1_")
+            .unwrap();
+        assert!(input.armed);
+        assert_eq!(&*sent.lock().unwrap(), b"\x1b[13;28;13;1;16;1_");
+        commands
+            .forward(&mut input, b"\x1b[13;28;13;1;0;1_")
+            .unwrap();
+        assert!(!input.armed);
+
+        commands.forward(&mut input, b"$y-to-all\x1b").unwrap();
+        input.pending_escape = Some(std::time::Instant::now() - super::IDLE_TICK);
+        input.flush_idle_escape().unwrap();
+        commands.forward(&mut input, b"\r").unwrap();
+        assert!(!input.armed);
+        assert!(sent.lock().unwrap().ends_with(b"\x1b\r"));
+    }
 }
 
-fn set_approval_title(_armed: bool) {
+fn report_duplicate_directives() {
+    const NOTICE: &str =
+        "Y: Multiple permission commands in one prompt. Submit each command separately.";
+    let stderr = io::stderr();
+    if stderr.is_terminal() {
+        set_terminal_title(NOTICE);
+        // Notify the terminal without moving Codex's cursor or printing into the composer.
+        let notification = format!("\x1b]9;{NOTICE}\x07");
+        let _ = stderr.lock().write_all(notification.as_bytes());
+    } else {
+        eprintln!("{NOTICE}");
+    }
+}
+
+fn set_terminal_title(_title: &str) {
     #[cfg(windows)]
     if io::stdout().is_terminal() {
         use windows_sys::Win32::System::Console::SetConsoleTitleW;
-        let title = if _armed { "Y all on" } else { "Y all off" };
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = _title.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe { SetConsoleTitleW(wide.as_ptr()) };
     }
 }
 
 struct Display {
-    parser: vt100::Parser<CursorResponse>,
+    parser: vt100::Parser<TerminalEvents>,
     updated: Instant,
 }
 
-struct CursorResponse {
-    enabled: bool,
-    requested: Option<(u16, u16)>,
+struct TerminalEvents {
+    answer_cursor_query: bool,
+    cursor_query: Option<(u16, u16)>,
+    cleared: Option<Instant>,
 }
 
-impl vt100::Callbacks for CursorResponse {
+impl vt100::Callbacks for TerminalEvents {
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -349,9 +457,15 @@ impl vt100::Callbacks for CursorResponse {
         params: &[&[u16]],
         command: char,
     ) {
-        if self.enabled && first.is_none() && second.is_none() && command == 'n' && params == [&[6]]
-        {
-            self.requested = Some(screen.cursor_position());
+        if first.is_some() || second.is_some() {
+            return;
+        }
+        if self.answer_cursor_query && command == 'n' && params == [&[6]] {
+            self.cursor_query = Some(screen.cursor_position());
+        }
+        // ConPTY clears visible rows before signaling that it erased scrollback.
+        if command == 'J' && params == [&[3]] && screen.contents().is_empty() {
+            self.cleared = Some(Instant::now());
         }
     }
 }
@@ -379,6 +493,8 @@ pub fn run_cli(args: &[OsString]) -> ExitCode {
 
 pub fn launch(command: &[OsString], yes_prompt: Option<&str>, armed: bool) -> ExitCode {
     match run(command, yes_prompt, armed) {
+        #[cfg(windows)]
+        Ok(status) if status > u32::from(u8::MAX) => std::process::exit(status as i32),
         Ok(status) => ExitCode::from(u8::try_from(status).unwrap_or(1)),
         Err(error) => {
             eprintln!("Y could not run the PTY session: {error}");
@@ -392,7 +508,39 @@ fn run(
     yes_prompt: Option<&str>,
     armed: bool,
 ) -> Result<u32, Box<dyn Error + Send + Sync>> {
-    let mut size = terminal_size();
+    #[cfg(windows)]
+    let console = std::fs::File::open("CONOUT$").ok();
+    #[cfg(not(windows))]
+    let console = std::fs::File::open("/dev/tty").ok();
+    let size_now = || {
+        #[cfg(windows)]
+        let dimensions = console.as_ref().and_then(console_size);
+        #[cfg(not(windows))]
+        let dimensions = termios::tcgetwinsize(io::stdout())
+            .or_else(|_| termios::tcgetwinsize(io::stdin()))
+            .ok()
+            .or_else(|| {
+                console
+                    .as_ref()
+                    .and_then(|tty| termios::tcgetwinsize(tty).ok())
+            })
+            .map(|size| (size.ws_col, size.ws_row));
+        pty_size(dimensions)
+    };
+    let mut size = size_now();
+    #[cfg(windows)]
+    let shell_rows = console
+        .as_ref()
+        .filter(|_| io::stdout().is_terminal())
+        .and_then(console_info)
+        .map_or(0, |info| {
+            info.dwCursorPosition
+                .Y
+                .saturating_sub(info.srWindow.Top)
+                .max(0) as usize
+        });
+    #[cfg(not(windows))]
+    let shell_rows = 0;
     let pair = native_pty_system().openpty(size)?;
     let mut reader = pair.master.try_clone_reader()?;
     let input = Arc::new(Mutex::new(Input {
@@ -400,6 +548,7 @@ fn run(
         armed,
         command_pending: false,
         manual_at: None,
+        pending_escape: None,
     }));
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -416,18 +565,49 @@ fn run(
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
 
+    let supervisor = thread::current();
     {
         let input = Arc::clone(&input);
-        thread::spawn(move || serve_control(listener, token, &input));
+        let supervisor = supervisor.clone();
+        thread::spawn(move || serve_control(listener, token, &input, &supervisor));
     }
     {
         let input = Arc::clone(&input);
         let codex = args.first().is_some_and(|program| program == "codex");
+        let send_eof = !codex && yes_prompt.is_none() && !io::stdin().is_terminal();
         thread::spawn(move || {
             let mut stdin = io::stdin().lock();
             let mut buffer = [0u8; 4096];
             let mut controls = LocalCommands::default();
-            while let Ok(count @ 1..) = stdin.read(&mut buffer) {
+            #[cfg(windows)]
+            let mut at_line_start = true;
+            loop {
+                let count = match stdin.read(&mut buffer) {
+                    Ok(0) => {
+                        if send_eof {
+                            // A console reader expects terminal EOF keys even when our pipe closed.
+                            #[cfg(windows)]
+                            let eof = if at_line_start {
+                                &b"\x1a\r"[..]
+                            } else {
+                                &b"\r\x1a\r"[..]
+                            };
+                            #[cfg(not(windows))]
+                            let eof = b"\x04\x04";
+                            let _ = input.lock().unwrap().write(eof);
+                        }
+                        break;
+                    }
+                    Ok(count) => count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                #[cfg(windows)]
+                if send_eof
+                    && let Some(&byte) = buffer[..count].iter().rfind(|&&byte| byte != b'\n')
+                {
+                    at_line_start = byte == b'\r';
+                }
                 let mut input = input.lock().unwrap();
                 input.manual_at = Some(Instant::now());
                 let result = if codex {
@@ -442,14 +622,16 @@ fn run(
         });
     }
 
+    let started = Instant::now();
     let display = Arc::new(Mutex::new(Display {
         parser: vt100::Parser::new_with_callbacks(
             size.rows,
             size.cols,
             0,
-            CursorResponse {
-                enabled: !io::stdin().is_terminal() || !io::stdout().is_terminal(),
-                requested: None,
+            TerminalEvents {
+                answer_cursor_query: !io::stdin().is_terminal() || !io::stdout().is_terminal(),
+                cursor_query: None,
+                cleared: None,
             },
         ),
         updated: Instant::now(),
@@ -457,7 +639,11 @@ fn run(
     let mut output = Some({
         let display = Arc::clone(&display);
         let input = Arc::clone(&input);
-        thread::spawn(move || forward_output(&mut reader, &display, &input))
+        thread::spawn(move || {
+            let result = forward_output(&mut reader, &display, &input, &supervisor, shell_rows);
+            supervisor.unpark();
+            result
+        })
     });
 
     let mut last_sent = None;
@@ -481,7 +667,7 @@ fn run(
             break child.wait().map(|status| status.exit_code());
         }
 
-        let new_size = terminal_size();
+        let new_size = size_now();
         if (size.rows, size.cols) != (new_size.rows, new_size.cols)
             && pair.master.resize(new_size).is_ok()
         {
@@ -491,21 +677,27 @@ fn run(
             frame.updated = Instant::now();
         }
 
-        {
-            let frame = display.lock().unwrap();
-            let mut input = input.lock().unwrap();
+        let idle_tick = if started.elapsed() < STARTUP {
+            TICK
+        } else {
+            IDLE_TICK
+        };
+        let tick = if let Ok(mut input) = input.try_lock() {
+            let _ = input.flush_idle_escape();
             if !input.armed || input.command_pending {
                 checked = None;
                 observed = None;
+                idle_tick
             } else {
+                let frame = display.lock().unwrap();
+                let cleared = frame.parser.callbacks().cleared;
                 if checked != Some(frame.updated) {
                     checked = Some(frame.updated);
                     let candidate = prompt::recognize(frame.parser.screen(), yes_prompt);
                     // Status redraws outside the menu must not restart its settling time.
-                    if observed
-                        .as_ref()
-                        .is_none_or(|(previous, _)| previous != &candidate)
-                    {
+                    if observed.as_ref().is_none_or(|(previous, since)| {
+                        previous != &candidate || cleared.is_some_and(|at| at >= *since)
+                    }) {
                         observed = Some((candidate, Instant::now()));
                     }
                 }
@@ -514,29 +706,34 @@ fn run(
                 {
                     match candidate {
                         Some((key, reply)) => {
-                            let repeat = last_sent
-                                .as_ref()
-                                .filter(|(previous, _)| previous == key)
-                                .map(|(_, sent)| *sent);
-                            // An identical queued approval can keep the same menu on screen.
-                            let eligible = repeat.is_none_or(|sent| {
-                                matches!(*reply, b"y" | b"\r")
-                                    && frame.updated > sent
-                                    && sent.elapsed() >= APPROVAL_REPEAT
+                            let eligible = last_sent.as_ref().is_none_or(|(previous, screen)| {
+                                previous != key || *screen != cleared
                             });
                             if eligible
-                                && input.manual_at.is_none_or(|at| at < frame.updated)
+                                && input.manual_at.is_none_or(|at| at < *since)
                                 && input.write(reply).is_ok()
                             {
-                                last_sent = Some((key.clone(), Instant::now()));
+                                last_sent = Some((key.clone(), cleared));
                             }
                         }
                         None => last_sent = None,
                     }
                 }
+                // A quiet session only needs periodic child and terminal size checks.
+                if frame.updated.elapsed() < FRAME_SETTLE
+                    || observed
+                        .as_ref()
+                        .is_some_and(|(_, since)| since.elapsed() < FRAME_SETTLE)
+                {
+                    TICK
+                } else {
+                    idle_tick
+                }
             }
-        }
-        thread::sleep(TICK);
+        } else {
+            idle_tick
+        };
+        thread::park_timeout(tick);
     };
 
     input.lock().unwrap().writer.take();
@@ -545,6 +742,30 @@ fn run(
         finish_output(output)?;
     }
     Ok(result?)
+}
+
+fn pty_size(dimensions: Option<(u16, u16)>) -> PtySize {
+    let (cols, rows) = dimensions
+        .filter(|&(cols, rows)| cols > 0 && rows > 0)
+        .unwrap_or((100, 30));
+    // The screen parser needs two rows for wrapping and two columns for wide characters.
+    PtySize {
+        rows: rows.max(2),
+        cols: cols.max(2),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+#[test]
+fn handles_zero_and_tiny_terminal_sizes() {
+    let unknown = pty_size(Some((0, 0)));
+    assert_eq!((unknown.cols, unknown.rows), (100, 30));
+    let tiny = pty_size(Some((1, 1)));
+    assert_eq!((tiny.cols, tiny.rows), (2, 2));
+    let mut parser = vt100::Parser::new(tiny.rows, tiny.cols, 0);
+    parser.process("wide: 雪雪雪\r\nhello".as_bytes());
+    assert!(parser.screen().contents().ends_with('o'));
 }
 
 fn finish_output(output: thread::JoinHandle<io::Result<()>>) -> io::Result<()> {
@@ -573,24 +794,13 @@ fn child_command(args: &[OsString]) -> CommandBuilder {
     {
         return CommandBuilder::from_argv(args.to_vec());
     }
-    let paths: Vec<PathBuf> = if requested.components().count() > 1 || requested.is_file() {
-        vec![requested.to_path_buf()]
-    } else {
-        env::var_os("PATH")
-            .map(|path| {
-                env::split_paths(&path)
-                    .map(|dir| dir.join(requested))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    for candidate in paths {
+    let resolve = |candidate: PathBuf| {
         if ext.is_empty() {
             let executable = candidate.with_extension("exe");
             if executable.is_file() {
                 let mut argv = args.to_vec();
                 argv[0] = executable.into_os_string();
-                return CommandBuilder::from_argv(argv);
+                return Some(CommandBuilder::from_argv(argv));
             }
         }
         let script = if ["cmd", "bat", "ps1"]
@@ -607,6 +817,7 @@ fn child_command(args: &[OsString]) -> CommandBuilder {
             None
         };
         if let Some(script) = script {
+            let script = std::path::absolute(script).ok()?;
             let arguments: Vec<_> = args[1..].iter().map(|arg| arg.to_string_lossy()).collect();
             let invocation =
                 serde_json::json!({ "program": script.to_string_lossy(), "arguments": arguments });
@@ -616,24 +827,34 @@ fn child_command(args: &[OsString]) -> CommandBuilder {
                  $program = $call.program; $arguments = @($call.arguments); \
                  & $program @arguments; $ok = $?; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (!$ok) { exit 1 }"]);
             shell.env("Y_PTY_ARGV", invocation.to_string());
-            return shell;
+            return Some(shell);
         }
+        None
+    };
+    if requested.components().count() > 1 || requested.is_file() {
+        resolve(requested.to_path_buf())
+    } else {
+        env::var_os("PATH")
+            .and_then(|path| env::split_paths(&path).find_map(|dir| resolve(dir.join(requested))))
     }
-    CommandBuilder::from_argv(args.to_vec())
+    .unwrap_or_else(|| CommandBuilder::from_argv(args.to_vec()))
 }
 
 fn forward_output(
     reader: &mut impl Read,
     display: &Mutex<Display>,
     input: &Mutex<Input>,
+    supervisor: &thread::Thread,
+    shell_rows: usize,
 ) -> io::Result<()> {
     let stdout = io::stdout();
     let unicode_console = cfg!(windows) && stdout.is_terminal();
     let mut stdout = stdout.lock();
     let mut buffer = [0u8; 8192];
-    let mut tail = Vec::new();
+    let mut pending = 0;
+    let mut repaint = ShellRepaint::Normal;
     loop {
-        let count = match reader.read(&mut buffer) {
+        let count = match reader.read(&mut buffer[pending..]) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -645,61 +866,206 @@ fn forward_output(
             }
             Err(error) => return Err(error),
         };
-        let bytes = &buffer[..count];
-        if unicode_console {
-            tail.extend_from_slice(bytes);
-            loop {
-                match std::str::from_utf8(&tail) {
-                    Ok(text) => {
-                        stdout.write_all(text.as_bytes())?;
-                        tail.clear();
-                        break;
-                    }
-                    Err(error) => {
-                        let valid = error.valid_up_to();
-                        stdout.write_all(&tail[..valid])?;
-                        let Some(invalid) = error.error_len() else {
-                            tail.drain(..valid);
-                            break;
-                        };
-                        stdout.write_all("�".as_bytes())?;
-                        tail.drain(..valid + invalid);
-                    }
-                }
-            }
+        let end = pending + count;
+        let ready = repaint.preserve(&mut buffer[..end], shell_rows);
+        let trailing = if unicode_console {
+            end - ready + write_console_utf8(&mut stdout, &buffer[..ready])?
         } else {
-            stdout.write_all(bytes)?;
-        }
+            stdout.write_all(&buffer[..end])?;
+            0
+        };
         stdout.flush()?;
 
         let mut frame = display.lock().unwrap();
-        frame.parser.process(bytes);
+        frame.parser.process(&buffer[..end - trailing]);
+        let cursor_query = frame.parser.callbacks_mut().cursor_query.take();
+        let new_burst = frame.updated.elapsed() >= TICK;
+        frame.updated = Instant::now();
+        drop(frame);
         // ConPTY inherits the cursor. A redirected session has no outer terminal to answer its query.
-        if let Some((row, column)) = frame.parser.callbacks_mut().requested.take() {
+        if let Some((row, column)) = cursor_query {
             input
                 .lock()
                 .unwrap()
                 .write(format!("\x1b[{};{}R", row + 1, column + 1).as_bytes())?;
         }
-        frame.updated = Instant::now();
+        if new_burst {
+            supervisor.unpark();
+        }
+
+        if trailing != 0 {
+            buffer.copy_within(end - trailing..end, 0);
+        }
+        pending = trailing;
     }
-    if !tail.is_empty() {
-        stdout.write_all(String::from_utf8_lossy(&tail).as_bytes())?;
+    if pending != 0 && write_console_utf8(&mut stdout, &buffer[..pending])? != 0 {
+        stdout.write_all("�".as_bytes())?;
     }
     stdout.flush()
 }
 
-fn terminal_size() -> PtySize {
-    let (cols, rows) = terminal::size().unwrap_or((100, 30));
-    PtySize {
-        rows: rows.max(1),
-        cols: cols.max(1),
-        pixel_width: 0,
-        pixel_height: 0,
+enum ShellRepaint {
+    Normal,
+    Leaving,
+    Restoring(usize),
+}
+
+impl ShellRepaint {
+    fn preserve(&mut self, bytes: &mut [u8], shell_rows: usize) -> usize {
+        const LEAVE: &[u8] = b"\x1b[?1049l";
+        const HOME: &[u8] = b"\x1b[H";
+        const BLANK_ROW: &[u8] = b"\x1b[K\r\n";
+        // shortcut: recognize the known ConPTY exit repaint; extend this if the renderer changes.
+        const EXIT_MODES: [&[u8]; 3] = [HOME, b"\x1b[?2004l", b"\x1b]7501;state=clear\x1b\\"];
+        if shell_rows == 0 {
+            return bytes.len();
+        }
+
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let rest = &mut bytes[offset..];
+            match self {
+                Self::Normal if rest.starts_with(LEAVE) => {
+                    *self = Self::Leaving;
+                    offset += LEAVE.len();
+                }
+                Self::Normal if LEAVE.starts_with(rest) => break,
+                Self::Normal => {
+                    offset += rest[1..]
+                        .iter()
+                        .position(|&byte| byte == b'\x1b')
+                        .map_or(rest.len(), |next| next + 1);
+                }
+                Self::Leaving => {
+                    if let Some(mode) = EXIT_MODES.iter().find(|mode| rest.starts_with(mode)) {
+                        offset += mode.len();
+                        if *mode == HOME {
+                            *self = Self::Restoring(shell_rows);
+                        }
+                    } else if EXIT_MODES.iter().any(|mode| mode.starts_with(rest)) {
+                        break;
+                    } else {
+                        *self = Self::Normal;
+                    }
+                }
+                Self::Restoring(rows) if rest.starts_with(BLANK_ROW) => {
+                    // ConPTY never captured the parent shell's rows above its inherited cursor.
+                    rest[..3].fill(b'\r');
+                    offset += BLANK_ROW.len();
+                    *rows -= 1;
+                    if *rows == 0 {
+                        *self = Self::Normal;
+                    }
+                }
+                Self::Restoring(_) if BLANK_ROW.starts_with(rest) => break,
+                Self::Restoring(_) => *self = Self::Normal,
+            }
+        }
+        offset
     }
 }
 
-fn serve_control(listener: TcpListener, token: String, input: &Mutex<Input>) {
+fn write_console_utf8(output: &mut impl Write, mut bytes: &[u8]) -> io::Result<usize> {
+    loop {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                output.write_all(text.as_bytes())?;
+                return Ok(0);
+            }
+            Err(error) => {
+                let (valid, rest) = bytes.split_at(error.valid_up_to());
+                output.write_all(valid)?;
+                let Some(invalid) = error.error_len() else {
+                    return Ok(rest.len());
+                };
+                output.write_all("�".as_bytes())?;
+                bytes = &rest[invalid..];
+            }
+        }
+    }
+}
+
+#[test]
+fn alternate_screen_repaint_keeps_shell_rows_above_the_inherited_cursor() {
+    let mut repaint = ShellRepaint::Normal;
+    let mut parser = vt100::Parser::new(15, 60, 0);
+    parser.process(b"shell line one\r\nshell line two\r\n\x1b[?1049h");
+    let mut buffer = Vec::new();
+    let repaint_bytes = b"\x1b[?1049l\x1b[?2004l\x1b]7501;state=clear\x1b\\\x1b[H\x1b[K\r\n\x1b[K\r\n\x1b[K\r\n\x1b[3;1HResume";
+    for chunk in repaint_bytes.chunks(2) {
+        buffer.extend_from_slice(chunk);
+        let ready = repaint.preserve(&mut buffer, 2);
+        parser.process(&buffer[..ready]);
+        buffer.drain(..ready);
+    }
+    assert!(buffer.is_empty());
+    assert_eq!(
+        parser.screen().contents(),
+        "shell line one\nshell line two\nResume"
+    );
+}
+
+#[test]
+fn conpty_scrollback_erase_requires_an_empty_visible_screen() {
+    let events = TerminalEvents {
+        answer_cursor_query: false,
+        cursor_query: None,
+        cleared: None,
+    };
+    let mut parser = vt100::Parser::new_with_callbacks(24, 100, 0, events);
+    parser.process(b"Approval menu\x1b[3J");
+    assert!(parser.callbacks().cleared.is_none());
+
+    parser.process(b"\x1b[H\x1b[K\x1b[");
+    parser.process(b"3JApproval menu");
+    assert!(parser.callbacks().cleared.is_some());
+    assert_eq!(parser.screen().contents(), "Approval menu");
+}
+
+#[test]
+fn console_output_keeps_split_utf8_and_replaces_invalid_bytes() {
+    let mut output = Vec::new();
+    let first = b"hello \xf0\x9f";
+    let pending = write_console_utf8(&mut output, first).unwrap();
+    assert_eq!(pending, 2);
+    assert_eq!(output, b"hello ");
+
+    let second = [&first[first.len() - pending..], b"\x98\x80 \xff done"].concat();
+    assert_eq!(write_console_utf8(&mut output, &second).unwrap(), 0);
+    assert_eq!(output, "hello 😀 � done".as_bytes());
+}
+
+#[cfg(windows)]
+fn console_size(console: &std::fs::File) -> Option<(u16, u16)> {
+    let window = console_info(console)?.srWindow;
+    let cols = i32::from(window.Right) - i32::from(window.Left) + 1;
+    let rows = i32::from(window.Bottom) - i32::from(window.Top) + 1;
+    Some((u16::try_from(cols).ok()?, u16::try_from(rows).ok()?))
+}
+
+#[cfg(windows)]
+fn console_info(
+    console: &std::fs::File,
+) -> Option<windows_sys::Win32::System::Console::CONSOLE_SCREEN_BUFFER_INFO> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
+    };
+
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    if unsafe { GetConsoleScreenBufferInfo(console.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+
+    Some(info)
+}
+
+fn serve_control(
+    listener: TcpListener,
+    token: String,
+    input: &Mutex<Input>,
+    supervisor: &thread::Thread,
+) {
     for mut session in listener.incoming().map_while(Result::ok) {
         let _ = session.set_read_timeout(Some(CONTROL_TIMEOUT));
         let _ = session.set_write_timeout(Some(CONTROL_TIMEOUT));
@@ -709,6 +1075,7 @@ fn serve_control(listener: TcpListener, token: String, input: &Mutex<Input>) {
             && matches!(request[0], b'0' | b'1')
         {
             input.lock().unwrap().armed = request[0] == b'1';
+            supervisor.unpark();
             let _ = session.write_all(&request[..1]);
         }
     }
@@ -729,12 +1096,13 @@ pub fn set_armed(enabled: bool) -> io::Result<bool> {
     let mut session = TcpStream::connect_timeout(&address, CONTROL_TIMEOUT)?;
     session.set_read_timeout(Some(CONTROL_TIMEOUT))?;
     session.set_write_timeout(Some(CONTROL_TIMEOUT))?;
-    let request = if enabled { b'1' } else { b'0' };
-    session.write_all(&[request])?;
-    session.write_all(token.as_bytes())?;
+    let mut request = [0u8; 33];
+    request[0] = if enabled { b'1' } else { b'0' };
+    request[1..].copy_from_slice(token.as_bytes());
+    session.write_all(&request)?;
     let mut reply = [0u8];
     session.read_exact(&mut reply)?;
-    if reply[0] != request {
+    if reply[0] != request[0] {
         return Err(io::Error::other(
             "The Y PTY session did not acknowledge the change",
         ));
@@ -743,6 +1111,8 @@ pub fn set_armed(enabled: bool) -> io::Result<bool> {
 }
 
 struct RawTerminal {
+    #[cfg(not(windows))]
+    input_mode: termios::Termios,
     #[cfg(windows)]
     input: Option<(windows_sys::Win32::Foundation::HANDLE, u32)>,
     #[cfg(windows)]
@@ -751,13 +1121,17 @@ struct RawTerminal {
 
 impl RawTerminal {
     fn activate() -> io::Result<Option<Self>> {
-        if !io::stdin().is_terminal() {
-            return Ok(None);
-        }
         #[cfg(not(windows))]
         {
-            terminal::enable_raw_mode()?;
-            Ok(Some(Self {}))
+            if !io::stdin().is_terminal() {
+                return Ok(None);
+            }
+            let input = io::stdin();
+            let input_mode = termios::tcgetattr(&input)?;
+            let mut raw = input_mode.clone();
+            raw.make_raw();
+            termios::tcsetattr(&input, OptionalActions::Now, &raw)?;
+            Ok(Some(Self { input_mode }))
         }
         #[cfg(windows)]
         {
@@ -772,16 +1146,18 @@ impl RawTerminal {
                 output: None,
             };
             unsafe {
-                let input = GetStdHandle(STD_INPUT_HANDLE);
                 let mut previous = 0;
-                if GetConsoleMode(input, &mut previous) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                guard.input = Some((input, previous));
-                let raw_input =
-                    previous & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
-                if SetConsoleMode(input, raw_input | ENABLE_VIRTUAL_TERMINAL_INPUT) == 0 {
-                    return Err(io::Error::last_os_error());
+                if io::stdin().is_terminal() {
+                    let input = GetStdHandle(STD_INPUT_HANDLE);
+                    if GetConsoleMode(input, &mut previous) == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    guard.input = Some((input, previous));
+                    let raw_input = previous
+                        & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+                    if SetConsoleMode(input, raw_input | ENABLE_VIRTUAL_TERMINAL_INPUT) == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
                 if io::stdout().is_terminal() {
                     let output = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -817,6 +1193,6 @@ impl Drop for RawTerminal {
             }
         }
         #[cfg(not(windows))]
-        let _ = terminal::disable_raw_mode();
+        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.input_mode);
     }
 }

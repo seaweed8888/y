@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Cargo', 'Scoop', 'WinGet', 'ZIP')]
-    [string]$Installer
+    [ValidateSet('Build', 'Cargo', 'Scoop', 'WinGet', 'ZIP')]
+    [string]$Installer,
+    [string]$Cli
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,7 @@ $test = Join-Path $out ('wrapper-cli-test-' + [Guid]::NewGuid().ToString('N'))
     'powershell.exe -NoProfile -File "%Y_TEST_CODEX_FIXTURE%" %*'
 ))
 
-function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex', [string]$Path) {
+function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex', [string]$Path, [int]$ExpectedExit = 0, [string]$InputText) {
     $Cli = (Resolve-Path -LiteralPath $Cli).Path
     $priorPath = $env:Path
     if (!$Path) { $Path = "$(Split-Path -Parent $Cli);$priorPath" }
@@ -36,6 +37,10 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
         try {
             $stdout = $process.StandardOutput.ReadToEndAsync()
             $stderr = $process.StandardError.ReadToEndAsync()
+            if ($PSBoundParameters.ContainsKey('InputText')) {
+                $process.StandardInput.Write($InputText)
+                $process.StandardInput.Close()
+            }
             $timedOut = !$process.WaitForExit(30000)
             if ($timedOut -and !$process.HasExited) { $process.Kill($true) }
             if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 2000)) {
@@ -43,7 +48,7 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
             }
             $output = $stdout.Result
             if ($timedOut) { throw "$Label timed out after 30 seconds. $output $($stderr.Result)" }
-            if ($process.ExitCode -ne 0 -or !$output.Contains('Y_WRAPPER_TEST_PASSED')) {
+            if ($process.ExitCode -ne $ExpectedExit -or !$output.Contains('Y_WRAPPER_TEST_PASSED')) {
                 throw "$Label failed ($($process.ExitCode)). $output $($stderr.Result)"
             }
         } finally {
@@ -67,6 +72,24 @@ function Test-PackageManagerWrapper([string]$Label, [string]$Cli) {
     Test-YWrapper "$Label y codex" $Cli
 }
 
+function Test-ApprovalScenarios([string]$Label, [string]$Cli) {
+    Test-YWrapper "$Label y codex" $Cli
+    Test-YWrapper "$Label console output with redirected input" $Cli 'codex console'
+    Test-YWrapper "$Label Y all off at launch and session control" $Cli 'codex approvals "words with spaces"'
+    Test-YWrapper "$Label explicit --to-all" $Cli 'codex --to-all armed "words with spaces"'
+    Test-YWrapper "$Label exact line prompt" $Cli 'run --yes-prompt "Continue? [y/N]" -- codex line'
+    Test-YWrapper "$Label Windows child exit code" $Cli 'codex status' -ExpectedExit 3010
+    $readAll = 'run -- python.exe -c "import sys; data=sys.stdin.read(); print(''Y_WRAPPER_TEST_PASSED'' if data.splitlines() == [''hello''] else repr(data))"'
+    Test-YWrapper "$Label redirected input EOF" $Cli $readAll -InputText "hello`r`n"
+    Test-YWrapper "$Label redirected input with a partial final line" $Cli $readAll -InputText 'hello'
+}
+
+if ($Installer -eq 'Build') {
+    if (!$Cli) { $Cli = Join-Path $out 'rust-target\release\y.exe' }
+    Test-ApprovalScenarios 'Local build' $Cli
+    return
+}
+
 if ($Installer -eq 'Cargo') {
     $revision = git -C $root rev-parse HEAD
     if ($LASTEXITCODE) { throw 'Could not identify the commit to install with Cargo.' }
@@ -82,9 +105,7 @@ if ($Installer -eq 'Cargo') {
     if (!(Test-Path -LiteralPath (Join-Path $cargo 'bin\y-desktop.exe') -PathType Leaf)) {
         throw 'Cargo did not install y-desktop.'
     }
-    Test-YWrapper 'Cargo install y codex' $cargoCli
-    Test-YWrapper 'Y all off at launch, toggle commands, and clarification behavior' $cargoCli 'codex approvals "words with spaces"'
-    Test-YWrapper 'Explicit --to-all still works' $cargoCli 'codex --to-all armed "words with spaces"'
+    Test-ApprovalScenarios 'Cargo install' $cargoCli
     return
 }
 

@@ -1,29 +1,38 @@
+const SELECTED: &str = "› 1. ";
+
 pub(super) fn recognize(
     screen: &vt100::Screen,
     yes_prompt: Option<&str>,
 ) -> Option<(String, &'static [u8])> {
-    recognize_text(&screen.contents(), yes_prompt).or_else(|| {
-        // ConPTY can mark adjacent menu rows as wrapped, so contents() joins them.
-        let rows = screen
-            .rows(0, screen.size().1)
-            .collect::<Vec<_>>()
-            .join("\n");
-        recognize_text(&rows, None)
-    })
+    let contents = screen.contents();
+    let candidate = recognize_text(&contents, yes_prompt);
+    if yes_prompt.is_some() || candidate.is_some() || !contents.contains(SELECTED) {
+        return candidate;
+    }
+
+    // ConPTY can mark adjacent menu rows as wrapped, so contents() joins them.
+    let mut rows = String::new();
+    for row in screen.rows(0, screen.size().1) {
+        rows.push_str(&row);
+        rows.push('\n');
+    }
+    recognize_text(&rows, None)
 }
 
 fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'static [u8])> {
-    let lines: Vec<_> = screen
+    let lines = screen
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let footer = *lines.last()?;
-    if Some(footer) == yes_prompt {
-        return Some((footer.into(), b"y\r"));
+        .filter(|line| !line.is_empty());
+    if let Some(footer) = yes_prompt {
+        return (lines.clone().next_back() == Some(footer)).then(|| (footer.into(), &b"y\r"[..]));
     }
 
-    let selected = lines.iter().rposition(|line| line.starts_with("› 1. "))?;
+    if !screen.contains(SELECTED) {
+        return None;
+    }
+    let lines: Vec<_> = lines.collect();
+    let selected = lines.iter().rposition(|line| line.starts_with(SELECTED))?;
     let (end, command_menu) = (selected + 1..lines.len()).rev().find_map(|start| {
         if !matches!(
             lines[start].split_whitespace().next(),
@@ -59,7 +68,8 @@ fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'s
         (header, b"\r")
     };
 
-    let context = lines[header + 1..selected].join(" ").to_ascii_lowercase();
+    let mut context = lines[header + 1..selected].join(" ");
+    context.make_ascii_lowercase();
     if [
         "human approval required",
         "requires human approval",
@@ -99,18 +109,56 @@ fn approval_choices(lines: &[&str]) -> Option<Vec<String>> {
     Some(choices)
 }
 
+fn matches_title(lines: &[&str], mut title: &str) -> bool {
+    for line in lines {
+        if *line == title {
+            return true;
+        }
+        let Some(rest) = title
+            .strip_prefix(line)
+            .and_then(|rest| rest.strip_prefix(' '))
+        else {
+            return false;
+        };
+        title = rest;
+    }
+    false
+}
+
 fn codex_approval(lines: &[&str], first: &str, second: &str, last: &str) -> Option<usize> {
     let cancel = "No, and tell Codex what to do differently (esc)";
     match first {
         "Yes, proceed (y)" if last == cancel || last == "No, continue without running it (d)" => {
-            lines.iter().rposition(|line| {
-                matches!(
-                    *line,
-                    "Would you like to run the following command?"
-                        | "Would you like to send input to the existing terminal?"
-                        | "Would you like to make the following edits?"
-                ) || (line.starts_with("Would you like to send input to terminal ")
-                    && line.ends_with('?'))
+            (0..lines.len()).rfind(|&index| {
+                [
+                    "Would you like to run the following command?",
+                    "Would you like to send input to the existing terminal?",
+                    "Would you like to make the following edits?",
+                ]
+                .iter()
+                .any(|title| matches_title(&lines[index..], title))
+                    || (lines[index].starts_with("Would you like to send input to terminal ")
+                        && lines[index].ends_with('?'))
+            })
+        }
+        "Yes, proceed (y)"
+            if second == last
+                && last
+                    .strip_prefix("Yes, and don't ask again for commands that start with `")
+                    .and_then(|prefix| prefix.strip_suffix("` (p)"))
+                    .is_some_and(|prefix| !prefix.is_empty())
+                && lines.last().is_some_and(|line| {
+                    line.strip_prefix("[… ")
+                        .and_then(|line| line.strip_suffix(" lines] ctrl+a view all"))
+                        .is_some_and(|count| count.parse::<usize>().is_ok())
+                }) =>
+        {
+            // A long command preview can leave room for only the first two choices.
+            (0..lines.len()).rfind(|&index| {
+                matches_title(
+                    &lines[index..],
+                    "Would you like to run the following command?",
+                )
             })
         }
         "Yes, just this once (y)" if last == cancel => lines.iter().rposition(|line| {
@@ -121,9 +169,12 @@ fn codex_approval(lines: &[&str], first: &str, second: &str, last: &str) -> Opti
             if second == "Yes, grant for this turn with strict auto review (r)"
                 && last == "No, continue without permissions (d)" =>
         {
-            lines
-                .iter()
-                .rposition(|line| *line == "Would you like to grant these permissions?")
+            (0..lines.len()).rfind(|&index| {
+                matches_title(
+                    &lines[index..],
+                    "Would you like to grant these permissions?",
+                )
+            })
         }
         _ => None,
     }
@@ -245,6 +296,7 @@ Press enter to confirm or esc to cancel";
     #[test]
     fn matches_wrapped_choices_and_footer() {
         let command = COMMAND
+            .replace("following command?", "following\ncommand?")
             .replace("Yes, proceed (y)", "Yes,\nproceed (y)")
             .replace("what to do differently", "what to do\ndifferently")
             .replace(
@@ -260,6 +312,19 @@ Press enter to confirm or esc to cancel";
                 "enter to submit |\nesc to cancel",
             );
         assert_eq!(recognize_text(&mcp, None).unwrap().1, b"\r");
+    }
+
+    #[test]
+    fn recognizes_clipped_choices_below_a_long_command_preview() {
+        let clipped = COMMAND.replace(
+            "› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command in this session\n  3. No, and tell Codex what to do differently (esc)",
+            "[… 87 lines] ctrl+a view all\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `git status` (p)",
+        );
+        assert_eq!(recognize_text(&clipped, None).unwrap().1, b"y");
+        assert!(
+            recognize_text(&clipped.replace("[… 87 lines] ctrl+a view all\n", ""), None).is_none()
+        );
+        assert!(recognize_text(&clipped.replace(" (p)", ""), None).is_none());
     }
 
     #[test]
@@ -290,6 +355,7 @@ Press enter to confirm or esc to cancel";
     fn requires_an_exact_opt_in_for_line_input_prompts() {
         assert!(recognize_text("Continue? [y/N]", None).is_none());
         assert!(recognize_text("Delete? [y/N]", Some("Continue? [y/N]")).is_none());
+        assert!(recognize_text(COMMAND, Some("Continue? [y/N]")).is_none());
         assert_eq!(
             recognize_text("Read a report? [y/N]", Some("Read a report? [y/N]"))
                 .unwrap()
