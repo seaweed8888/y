@@ -32,11 +32,44 @@ if ($Cli) {
         throw 'Run setup.ps1 -Cli from the extracted Y-Windows.zip bundle.'
     }
     if ($bin.Contains(';')) { throw 'Extract the Y bundle to a folder without semicolons.' }
-    if ($PSCmdlet.ShouldProcess($bin, 'Update PATH for this PowerShell session')) {
-        $pathEntries = @($env:Path -split ';' | Where-Object { $_ -ne $bin })
-        if (!$Remove) { $pathEntries = @($bin) + $pathEntries }
-        $env:Path = $pathEntries -join ';'
+    if (!$PSCmdlet.ShouldProcess($bin, 'Update user and current-session PATH')) { return }
+
+    function Get-CliPath([string]$Path) {
+        $entries = @(if ($Path) { $Path -split ';' | Where-Object { $_ -ne $bin } })
+        if (!$Remove) { $entries = @($bin) + $entries }
+        $entries -join ';'
     }
+
+    if (!('Y.EnvironmentChange' -as [type])) {
+        Add-Type -Namespace Y -Name EnvironmentChange -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeout(
+    IntPtr window, uint message, UIntPtr wParam, string lParam,
+    uint flags, uint timeout, out UIntPtr result);
+'@
+    }
+
+    $environment = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        # Preserve expandable entries such as %USERPROFILE% in the existing PATH.
+        $userPath = $environment.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $updatedPath = Get-CliPath $userPath
+        if ($updatedPath -cne [string]$userPath) {
+            if ($updatedPath) {
+                $kind = if ($null -eq $userPath) { [Microsoft.Win32.RegistryValueKind]::String } else { $environment.GetValueKind('Path') }
+                $environment.SetValue('Path', $updatedPath, $kind)
+            } else {
+                $environment.DeleteValue('Path')
+            }
+        }
+    } finally {
+        $environment.Dispose()
+    }
+
+    $env:Path = Get-CliPath $env:Path
+    # Notify Explorer so new terminals can inherit the changed PATH.
+    $result = [UIntPtr]::Zero
+    [void][Y.EnvironmentChange]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
     return
 }
 if (!$ManagedFrom -and $portableBundle) { $ManagedFrom = $portableCli }

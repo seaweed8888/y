@@ -8,15 +8,17 @@ $test = Join-Path $out ('wrapper-cli-test-' + [Guid]::NewGuid().ToString('N'))
     'powershell.exe -NoProfile -File "%Y_TEST_CODEX_FIXTURE%" %*'
 ))
 
-function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex') {
+function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex', [string]$Path) {
     $Cli = (Resolve-Path -LiteralPath $Cli).Path
     $priorPath = $env:Path
-    $env:Path = "$(Split-Path -Parent $Cli);$test;$priorPath"
+    if (!$Path) { $Path = "$(Split-Path -Parent $Cli);$priorPath" }
+    $env:Path = "$test;$Path"
     try {
-        $resolved = (Get-Command y -CommandType Application).Source
-        if ($resolved -ne $Cli) { throw "$Label did not put the expected y.exe on PATH." }
+        $resolved = (Get-Command y -CommandType Application | Select-Object -First 1).Source
+        if ($resolved -ne $Cli) { throw "$Label resolved y.exe to '$resolved' instead of '$Cli'." }
 
-        $info = [Diagnostics.ProcessStartInfo]::new($resolved, $Arguments)
+        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, "/d /c y $Arguments")
+        $info.WorkingDirectory = $test
         $info.UseShellExecute = $false
         $info.RedirectStandardInput = $true
         $info.RedirectStandardOutput = $true
@@ -57,6 +59,24 @@ if ($scoopAlias.Count -ne 1) { throw 'Scoop must declare one y alias.' }
 $scoopCli = Join-Path (Join-Path $portable $scoop.extract_dir) $scoopAlias[0][0]
 Test-YWrapper 'Scoop package y codex' $scoopCli
 
+$portableSetup = Join-Path (Join-Path $portable $scoop.extract_dir) 'setup.ps1'
+$portableBin = Split-Path -Parent $scoopCli
+try {
+    & $portableSetup -Cli
+    & $portableSetup -Cli
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (@($userPath -split ';' | Where-Object { $_ -eq $portableBin }).Count -ne 1) {
+        throw 'ZIP setup must save one copy of the bundle path in the user PATH.'
+    }
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    Test-YWrapper 'ZIP install y codex in a fresh shell' $scoopCli -Path "$machinePath;$userPath"
+} finally {
+    & $portableSetup -Cli -Remove
+}
+if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $portableBin) {
+    throw 'ZIP removal left the bundle on the user PATH.'
+}
+
 $skill = Join-Path $portable 'y-to-all\SKILL.md'
 if ((Get-FileHash -LiteralPath $skill).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root '.agents\skills\y-to-all\SKILL.md')).Hash) {
     throw 'The ZIP does not contain the current y-to-all skill.'
@@ -84,3 +104,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Cargo install failed.' }
 $cargoCli = Join-Path $cargo 'bin\y.exe'
 Test-YWrapper 'Cargo install y codex' $cargoCli
 Test-YWrapper 'Y all enable, disable, and clarification behavior' $cargoCli 'codex approvals "words with spaces"'
+Test-YWrapper 'Y all enabled at plain Codex launch' $cargoCli 'codex armed "words with spaces"'
+Test-YWrapper 'Explicit --to-all still works' $cargoCli 'codex --to-all armed "words with spaces"'

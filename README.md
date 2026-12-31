@@ -14,7 +14,7 @@ Cargo builds from source and requires Rust, the MSVC build tools, and the Window
 
 Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
 
-If you downloaded `Y-Windows.zip` directly, extract it and open PowerShell in the `y-windows` folder. Run `.\setup.ps1 -Cli` to put the bundled `y.exe` on PATH for that PowerShell session. Package-manager installs put `y` on PATH for future terminals.
+If you downloaded `Y-Windows.zip` directly, extract it and open PowerShell in the `y-windows` folder. Run `.\setup.ps1 -Cli` to add the bundle to your user PATH. Then run `y codex` in a new terminal. Run `.\setup.ps1 -Cli -Remove` before moving or deleting the extracted folder.
 
 ## Wrap a terminal program
 
@@ -25,9 +25,9 @@ y codex
 .\out\YHook.exe run -- pwsh
 ```
 
-Each wrapper starts disarmed. Inside it, invoke `$y-to-all` or call the CLI in `Y_PTY_CLI` with `to-all`. Pass `to-all off` to disable. If the app restricts local communication, launch a shell inside `y run`, arm it there, and then start the app from that shell.
+`y codex` starts with Y all enabled. Codex arguments follow `codex`, for example `y codex resume`. In a wrapped session, run `to-all off` with the executable in `Y_PTY_CLI` to pause automatic approvals. Invoke `$y-to-all` to resume them. Codex app sessions use the app's approval controls.
 
-Y can accept the highlighted one-time option in supported command, file-edit, and MCP menus. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and human-required checkpoints stay manual.
+Y accepts the highlighted one-time option in recognized Codex command, terminal input, network, permission grant, file-edit, and MCP menus. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and human-required checkpoints stay manual.
 
 ## Install the skills
 

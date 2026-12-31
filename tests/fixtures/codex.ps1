@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('launch', 'approvals')]
+    [ValidateSet('launch', 'approvals', 'armed')]
     [string]$Scenario = 'launch',
     [string]$Forwarded
 )
@@ -35,7 +35,7 @@ function Set-YAll([string[]]$Command, [string]$Expected) {
     }
 }
 
-if ($Scenario -eq 'approvals') {
+if ($Scenario -ne 'launch') {
     if ($Forwarded -cne 'words with spaces') { throw 'y codex changed a forwarded argument.' }
     $approval = @(
         'Would you like to run the following command?'
@@ -46,13 +46,45 @@ if ($Scenario -eq 'approvals') {
         'Press enter to confirm or esc to cancel'
     )
 
+    if ($Scenario -eq 'approvals') {
+        Set-YAll @('to-all', 'off') 'off'
+    }
     Show-Prompt $approval
-    Assert-Manual 'the initial approval'
-    Set-YAll @('to-all') 'on'
+    if ($Scenario -eq 'approvals') {
+        Assert-Manual 'the approval while disarmed'
+        Set-YAll @('to-all') 'on'
+    }
+    Assert-Enter
+    Show-Prompt $approval
+    Assert-Enter
+    Assert-Manual 'a third approval without a redraw'
+
+    Show-Prompt @(
+        'Would you like to grant these permissions?'
+        'Permission rule: read report.txt'
+        "$([char]0x203a) 1. Yes, grant these permissions for this turn (y)"
+        '  2. Yes, grant for this turn with strict auto review (r)'
+        '  3. Yes, grant these permissions for this session (a)'
+        '  4. No, continue without permissions (d)'
+        'Press enter to confirm or esc to cancel'
+    )
+    Assert-Enter
+    Show-Prompt @(
+        'Field 1/1'
+        'Allow this request?'
+        "$([char]0x203a) 1. Allow   Run the tool and continue"
+        '  2. Cancel  Cancel this tool call'
+        'enter to submit | esc to cancel'
+    )
     Assert-Enter
 
-    Show-Prompt @('Which files should I check?', 'Type your answer and press Enter')
-    Assert-Manual 'the clarification question'
+    Show-Prompt @(
+        'Which header do you prefer?'
+        "$([char]0x203a) 1. Compact"
+        '  2. Detailed'
+        'enter to submit | esc to cancel'
+    )
+    Assert-Manual 'the multiple-choice question'
 
     Set-YAll @('to-all', 'off') 'off'
     Show-Prompt $approval

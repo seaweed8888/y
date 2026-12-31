@@ -20,6 +20,7 @@ const CONTROL: &str = "Y_PTY_CONTROL";
 const CLI: &str = "Y_PTY_CLI";
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(1);
 const FRAME_SETTLE: Duration = Duration::from_millis(125);
+const APPROVAL_REPEAT: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(25);
 
 struct Input {
@@ -80,11 +81,11 @@ pub fn run_cli(args: &[OsString]) -> ExitCode {
         eprintln!("Usage: y run [--yes-prompt \"Continue? [y/N]\"] -- <program> [args...]");
         return ExitCode::from(2);
     }
-    launch(command, yes_prompt)
+    launch(command, yes_prompt, false)
 }
 
-pub fn launch(command: &[OsString], yes_prompt: Option<&str>) -> ExitCode {
-    match run(command, yes_prompt) {
+pub fn launch(command: &[OsString], yes_prompt: Option<&str>, armed: bool) -> ExitCode {
+    match run(command, yes_prompt, armed) {
         Ok(status) => ExitCode::from(u8::try_from(status).unwrap_or(1)),
         Err(error) => {
             eprintln!("Y could not run the PTY session: {error}");
@@ -93,13 +94,17 @@ pub fn launch(command: &[OsString], yes_prompt: Option<&str>) -> ExitCode {
     }
 }
 
-fn run(args: &[OsString], yes_prompt: Option<&str>) -> Result<u32, Box<dyn Error + Send + Sync>> {
+fn run(
+    args: &[OsString],
+    yes_prompt: Option<&str>,
+    armed: bool,
+) -> Result<u32, Box<dyn Error + Send + Sync>> {
     let mut size = terminal_size();
     let pair = native_pty_system().openpty(size)?;
     let mut reader = pair.master.try_clone_reader()?;
     let input = Arc::new(Mutex::new(Input {
         writer: Some(pair.master.take_writer()?),
-        armed: false,
+        armed,
         manual_at: None,
     }));
 
@@ -191,17 +196,24 @@ fn run(args: &[OsString], yes_prompt: Option<&str>) -> Result<u32, Box<dyn Error
                 checked = None;
             } else if checked != Some(frame.updated) && frame.updated.elapsed() >= FRAME_SETTLE {
                 checked = Some(frame.updated);
-                match prompt::recognize(&frame.parser.screen().contents(), yes_prompt) {
-                    Some((key, reply))
-                        if last_sent.as_ref() != Some(&key)
-                            && input.manual_at.is_none_or(|at| at < frame.updated) =>
-                    {
-                        if input.write(reply).is_ok() {
-                            last_sent = Some(key);
+                match prompt::recognize(frame.parser.screen(), yes_prompt) {
+                    Some((key, reply)) => {
+                        let repeat = last_sent
+                            .as_ref()
+                            .filter(|(previous, _)| previous == &key)
+                            .map(|(_, sent)| *sent);
+                        // An identical queued approval can keep the same menu on screen.
+                        let eligible =
+                            repeat.is_none_or(|sent| reply == b"\r" && frame.updated > sent);
+                        if eligible && input.manual_at.is_none_or(|at| at < frame.updated) {
+                            if repeat.is_some_and(|sent| sent.elapsed() < APPROVAL_REPEAT) {
+                                checked = None;
+                            } else if input.write(reply).is_ok() {
+                                last_sent = Some((key, Instant::now()));
+                            }
                         }
                     }
                     None => last_sent = None,
-                    _ => {}
                 }
             }
         }
