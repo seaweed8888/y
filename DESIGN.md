@@ -48,7 +48,6 @@ typography:
     fontSize: "14px"
     fontWeight: 400
 rounded:
-  option: "4px"
   control: "5px"
   card: "8px"
 spacing:
@@ -69,13 +68,10 @@ components:
   workspace-selector:
     backgroundColor: "{colors.card-light}"
     textColor: "{colors.text-light}"
-    rounded: "{rounded.control}"
-    height: "33px"
   session-row:
     backgroundColor: "{colors.brand-tile-light}"
     textColor: "{colors.text-light}"
-    rounded: "{rounded.control}"
-    padding: "9px 12px"
+    padding: "5px 10px 4px"
 ---
 
 # Design system for Y
@@ -94,11 +90,11 @@ Use Segoe UI Variable Text for the interface and Consolas for commands and permi
 
 ## Layout
 
-The dashboard opens at 940 × 650 DIPs with a 258-DIP workspace rail. Pause stays in the header. The 400-DIP popup appears without activation in the bottom-right work area of the display where the pointer was when it opened. Long request details scroll in a native read-only field. The tray process creates each window when it first needs it.
+The dashboard starts with a 938 × 616 DIP client area, limited by the display work area. The workspace rail is 258 DIPs wide. Pause stays in the header. The 400-DIP popup appears without activation in the bottom-right work area of the display where the pointer was when it opened. Long request details scroll in a native read-only field. The tray process creates each window when it first needs it.
 
 ## Shapes
 
-Control corners are 5 DIPs. The dashboard icon tile and Repeat Y card use 8 DIPs. DWM supplies outer window corners where supported.
+Custom button corners are 5 DIPs. The workspace picker and list follow native Win32 geometry. The dashboard icon tile and Repeat Y card use 8 DIPs. DWM supplies outer window corners where supported.
 
 ## Components
 

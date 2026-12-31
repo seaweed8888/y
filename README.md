@@ -1,10 +1,10 @@
 # Y for Windows 11
 
-Y brings Codex and Claude Code approvals and replies to the bottom-right corner of the screen. The notification-area icon opens a dashboard that groups sessions by working folder.
+Y shows Codex and Claude Code permission prompts and replies in a bottom-right popup. The notification-area icon opens a dashboard that groups sessions by working folder.
 
-## Run
+## Build and run
 
-Open `out\Y.exe`. To build from source, install [Rust](https://rustup.rs/) with the Windows MSVC toolchain and the Visual Studio C++ build tools with the Windows SDK. Then run this in PowerShell:
+Install [Rust](https://rustup.rs/) with the MSVC toolchain and the Visual Studio C++ build tools with the Windows SDK. From the repo root in PowerShell:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
@@ -12,22 +12,34 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-Setup adds handlers to existing agent configuration folders and backs up files it changes. Use `-Agent Codex` or `-Agent Claude` to connect one agent. In Codex, open `/hooks` and trust the Y entries. Restart existing agent sessions after setup.
+The build produces `out\Y.exe` and `out\YHook.exe`. Both run on Windows 11 without a separate runtime installation. Quit Y before rebuilding.
 
-## Use
+Setup adds hooks to existing agent configuration folders and backs up any file it changes. Use `-Agent Codex` or `-Agent Claude` with `setup.ps1` to connect just one agent. In Codex, open `/hooks` and trust the Y entries. Restart any agent sessions that were open during setup.
 
-- **Popup.** Allow, deny, or hand a permission request back. When a turn finishes, type a reply to continue that session. New popups leave the active app focused.
-- **Workspaces.** Open **Sessions** or click the Y notification-area icon. Filter by working folder and select a session.
-- **Repeat Y.** Select a session and choose **Turn on**. Y allows each pending permission request for that session after a two-second grace period. You can arm several sessions independently. While armed, commands may run without further review.
-- **Pause Y.** Use the dashboard or tray menu to hand queued requests back and turn every Repeat Y switch off. Closing the dashboard leaves Y running in the tray.
-- **Ask.** Run `.\out\YHook.exe ask "Which deployment target?"` for a typed answer from the popup.
+## Use Y
 
-Approval and reply messages go to the originating agent hook. Plans and structured questions stay in the agent. Repeat Y and the session list reset on exit. Use `Y_NO_STOP=1` for scripted runs that should skip completion popups. Claude replies use the Claude Code 2.1.163+ protocol. Agents and Y must run under the same Windows account and desktop session.
+- **Popup.** Allow, deny, or hand back a permission request. When a turn finishes, reply to continue the same session. The popup opens without taking focus.
+- **Workspaces.** Click the Y notification-area icon or **Sessions** in the popup. Filter by folder and select a session.
+- **Repeat Y.** Select a session and choose **Turn on**. Y allows each permission request for that session after a two-second grace period. Commands can run without further review while the switch is on.
+- **Pause Y.** Hand queued requests back to their agents and turn off Repeat Y for every session. Closing the dashboard keeps Y running in the notification area.
+- **Ask.** Run `.\out\YHook.exe ask "Which deployment target?"` to ask a question in the popup.
 
-Use `Y.exe --tray` for a quiet start. The Rust app creates the dashboard and popup on demand, waits on Win32 messages and local named pipes, and arms a timer only while a Repeat Y decision is pending. Run setup with `-Remove` before moving or deleting the checkout.
+Y and the agent hooks run under the same Windows account and desktop session. Plans and structured questions stay in the agent. Claude Code 2.1.163 or later supports replies from the popup. The session list and Repeat Y settings reset when Y exits.
 
-## Verify
+Start Y with `.\out\Y.exe --tray` to keep the dashboard closed until you need it. In PowerShell, set `$env:Y_NO_STOP = '1'` before launching a scripted agent run to skip completion popups.
 
-`build.ps1 -Test` runs the Rust tests. Run `tests\windows-smoke.ps1` with an interactive Windows desktop to exercise the release binaries using synthetic agent requests.
+Run `setup.ps1 -Remove` before moving or deleting the checkout.
 
-Based on [Nudge](https://github.com/ZachDeLong/nudge) by Zach DeLong (MIT).
+## Verify changes
+
+Windows CI checks Rust formatting, runs the unit tests, and builds the release binaries. On an interactive Windows desktop, quit Y and run the smoke test after building.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
+```
+
+The smoke test uses synthetic agent requests to exercise workspace filtering, Repeat Y, the popup, and replies. See [PRODUCT.md](PRODUCT.md) for product scope and [DESIGN.md](DESIGN.md) for UI conventions.
+
+## License
+
+[MIT](LICENSE).

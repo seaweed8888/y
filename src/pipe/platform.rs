@@ -102,7 +102,7 @@ impl Identity {
         if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let name = format!("Y.Nudge.{sid}.{session}");
+        let name = format!("Y.Desktop.{sid}.{session}");
         let pipe = wide(format!(r"\\.\pipe\{name}"));
         Ok(Self { name, pipe, sid })
     }

@@ -41,7 +41,7 @@
       "refersTo": "workspace-selector",
       "description": "Filter the dashboard by working folder.",
       "html": "<select class=\"workspaces\" aria-label=\"Workspaces\"><option>All workspaces</option><option>Desktop app</option></select>",
-      "css": ".workspaces{height:33px;width:210px;background:#fff;color:#192435;border:1px solid #D6DEE8;border-radius:5px;padding:0 10px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.workspaces:focus-visible{outline:2px solid #004886}"
+      "css": ".workspaces{height:33px;width:210px;background:#fff;color:#192435;border:1px solid #D6DEE8;padding:0 10px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.workspaces:focus-visible{outline:2px solid #004886}"
     },
     {
       "name": "Selected session",
@@ -49,7 +49,7 @@
       "refersTo": "session-row",
       "description": "Show the agent, session, folder, and status.",
       "html": "<button class=\"session\" aria-pressed=\"true\"><strong>Codex · 4c889712</strong><span>Desktop app · Connected</span></button>",
-      "css": ".session{display:grid;gap:3px;text-align:left;background:#DCEBFC;color:#192435;border:1px solid transparent;border-radius:5px;padding:9px 12px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.session span{color:#505E73;font-size:13px}.session:focus-visible{outline:2px solid #004886}"
+      "css": ".session{display:grid;gap:3px;text-align:left;background:#DCEBFC;color:#192435;border:1px solid transparent;padding:5px 10px 4px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.session span{color:#505E73;font-size:13px}.session:focus-visible{outline:2px solid #004886}"
     }
   ],
   "narrative": {

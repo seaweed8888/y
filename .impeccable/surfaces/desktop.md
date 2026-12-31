@@ -5,19 +5,19 @@ Mode: Operate
 ## Direction contract
 
 **Thesis**  
-A request is attributable at a glance, whether it appears above the taskbar or in the dashboard.
+Show which session owns each request before the user acts.
 
 **Own-world**  
-Windows 11 Fluent. Segoe UI Variable, a subtly tinted system-theme shell, solid raised surfaces, 8 px window corners, and blue reserved for action or selection.
+Windows 11 Fluent typography, solid system-theme surfaces, and blue primary actions. See [DESIGN.md](../../DESIGN.md) for the visual tokens and layout.
 
 **Story**  
-Pick up an approval from the corner, or open Sessions to see the workspace, pending requests, and whether Repeat Y is on for that session. Pause is global and stays within reach.
+Review a request above the taskbar, or open Sessions to switch workspaces, see pending requests, and control Repeat Y. Pause is available from both the dashboard and notification area.
 
 **First viewport**  
-A slim workspace/session column sits beside one detail pane. The taskbar popup reads from agent and workspace to request to actions. Opening the popup leaves the active app focused. Its title and scope update together when the next request takes over.
+The dashboard pairs a workspace and session rail with a detail pane. The popup presents the session and workspace, then the request and its actions. Arrival leaves the active app focused.
 
 **Form**  
-seed: none (pinned). “Make it Windows style” and “the popup [should] be in the bottom right.”
+seed: none (pinned). Native Windows 11 controls and a bottom-right popup.
 
 **Finish**  
-unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
+Verify bottom-right placement, workspace attribution, queued requests, and replies using the Windows smoke test. Check the rendered surfaces against the design tokens when changing the layout.
