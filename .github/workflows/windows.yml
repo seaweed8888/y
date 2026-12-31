@@ -26,17 +26,27 @@ jobs:
         run: .\build.ps1 -Test
       - name: Verify installed CLI setup
         run: .\tests\setup-cli.ps1
-      - name: Verify Windows tray and approval routing
-        shell: powershell
-        run: .\tests\windows-smoke.ps1
       - name: Generate packages and manifests
+        id: packages
         run: |
           $version = (Select-String -LiteralPath .\Cargo.toml -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
           .\release-packages.ps1 -Version $version
-      - name: Verify y codex and Y all
+      - name: Verify Cargo Git install
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
-        run: .\tests\wrapper-cli.ps1
+        run: .\tests\wrapper-cli.ps1 -Installer Cargo
+      - name: Verify Scoop install
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: .\tests\wrapper-cli.ps1 -Installer Scoop
+      - name: Verify WinGet install
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: .\tests\wrapper-cli.ps1 -Installer WinGet
+      - name: Verify ZIP install
+        run: .\tests\wrapper-cli.ps1 -Installer ZIP
+      - name: Verify Windows tray and approval routing
+        shell: powershell
+        run: .\tests\windows-smoke.ps1
       - name: Unpack the Windows skill
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: Expand-Archive -LiteralPath .\out\Y-Windows.zip -DestinationPath .\out\download

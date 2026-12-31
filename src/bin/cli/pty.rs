@@ -22,16 +22,9 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(1);
 const FRAME_SETTLE: Duration = Duration::from_millis(125);
 const APPROVAL_REPEAT: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(25);
-const ENABLE_COMMAND: &[u8] = b"$y-to-all";
-const DISABLE_COMMAND: &[u8] = b"$y-to-all off";
-const PASTE_START: &[u8; 6] = b"\x1b[200~";
-const PASTE_END: &[u8; 6] = b"\x1b[201~";
-const LOCAL_COMMANDS: [(&[u8], bool); 4] = [
-    (ENABLE_COMMAND, true),
-    (DISABLE_COMMAND, false),
-    (b"\x1b[200~$y-to-all\x1b[201~", true),
-    (b"\x1b[200~$y-to-all off\x1b[201~", false),
-];
+const TOGGLE: &[u8] = b"$y-to-all";
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
 
 struct Input {
     writer: Option<Box<dyn Write + Send>>,
@@ -50,50 +43,14 @@ impl Input {
 
 #[derive(Default)]
 struct LocalCommands {
-    pending: Vec<u8>,
-    forwarding_line: bool,
-    recent: [u8; 6],
+    word: Vec<u8>,
+    escape: Vec<u8>,
+    awaiting_option: bool,
+    has_message: bool,
+    toggle: Option<bool>,
+    multiple: bool,
     pasting: bool,
     skip_lf: bool,
-}
-
-#[cfg(test)]
-mod command_tests {
-    use super::{Input, LocalCommands};
-
-    #[test]
-    fn toggles_only_on_standalone_submissions_and_keeps_the_setting() {
-        let mut input = Input {
-            writer: Some(Box::new(std::io::sink())),
-            armed: false,
-            command_pending: false,
-            manual_at: None,
-        };
-        let mut commands = LocalCommands::default();
-        commands.forward(&mut input, b"\x1b[19;").unwrap();
-        commands.forward(&mut input, b"4R").unwrap();
-        input.writer = None;
-        commands.forward(&mut input, b"$y-to-").unwrap();
-        assert!(input.command_pending);
-        commands.forward(&mut input, b"all\r\n").unwrap();
-        assert!(input.armed);
-        assert!(!input.command_pending);
-        input.writer = Some(Box::new(std::io::sink()));
-        commands.forward(&mut input, b"ordinary message\r").unwrap();
-        commands
-            .forward(&mut input, b"$y-to-all off please\r")
-            .unwrap();
-        commands
-            .forward(&mut input, b"\x1b[200~text\r$y-to-all off\r\x1b[201~\r")
-            .unwrap();
-        assert!(input.armed);
-        input.writer = None;
-        commands
-            .forward(&mut input, b"\x1b[200~$y-to-all off\x1b[201~\r")
-            .unwrap();
-        assert!(!input.armed);
-        assert!(!input.command_pending);
-    }
 }
 
 impl LocalCommands {
@@ -103,62 +60,263 @@ impl LocalCommands {
             if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
                 continue;
             }
-            self.recent.rotate_left(1);
-            self.recent[5] = byte;
-            if &self.recent == PASTE_START {
-                self.pasting = true;
-            } else if &self.recent == PASTE_END {
-                self.pasting = false;
+            if self.forward_escape(byte, &mut output) {
+                continue;
             }
-            if matches!(byte, b'\r' | b'\n') && !self.pasting {
-                if let Some((_, armed)) = LOCAL_COMMANDS
-                    .iter()
-                    .find(|(command, _)| *command == self.pending)
-                {
-                    input.armed = *armed;
-                    input.manual_at = None;
-                    self.skip_lf = byte == b'\r';
-                    set_approval_title(*armed);
-                    self.pending.clear();
-                } else {
-                    output.append(&mut self.pending);
+
+            if !self.pasting {
+                match byte {
+                    b'\r' | b'\n' => {
+                        self.finish_word(&mut output);
+                        self.finish_option();
+                        if self.multiple {
+                            eprintln!(
+                                "Y: Multiple permission commands in one prompt. Submit each command separately."
+                            );
+                            self.skip_lf = byte == b'\r';
+                        } else if let Some(armed) = self.toggle {
+                            input.armed = armed;
+                            input.manual_at = None;
+                            set_approval_title(armed);
+                            if self.has_message {
+                                output.push(byte);
+                            }
+                            self.skip_lf = byte == b'\r';
+                        } else {
+                            output.push(byte);
+                        }
+                        self.clear_submission();
+                        continue;
+                    }
+                    b'\x03' | b'\x15' => self.clear_submission(),
+                    b'\x08' | b'\x7f' if self.word.pop().is_some() => continue,
+                    _ => {}
+                }
+            }
+
+            if byte == b'$' {
+                self.finish_word(&mut output);
+                self.word.push(byte);
+                continue;
+            }
+
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') {
+                if self.word.is_empty() && !self.awaiting_option {
                     output.push(byte);
-                }
-                self.forwarding_line = false;
-            } else if self.forwarding_line {
-                output.push(byte);
-            } else {
-                // Hold a possible toggle so its y cannot approve a displayed menu.
-                self.pending.push(byte);
-                if LOCAL_COMMANDS
-                    .iter()
-                    .any(|(command, _)| command.starts_with(&self.pending))
-                {
-                    continue;
-                }
-                // Terminal reports can arrive before any user has typed into Codex.
-                if let Some(csi) = self.pending.strip_prefix(b"\x1b[") {
-                    let parameter = |byte: &u8| (0x20..=0x3f).contains(byte);
-                    if csi.len() < 32 && csi.iter().all(parameter) {
-                        continue;
-                    }
-                    if csi.split_last().is_some_and(|(last, prefix)| {
-                        (0x40..=0x7e).contains(last) && prefix.iter().all(parameter)
-                    }) {
-                        output.append(&mut self.pending);
-                        continue;
+                    self.has_message = true;
+                } else {
+                    // Hold a possible toggle so its y cannot approve a displayed menu.
+                    self.word.push(byte);
+                    if !TOGGLE.starts_with(&self.word)
+                        && !(self.awaiting_option
+                            && (b"off".starts_with(&self.word) || b"then".starts_with(&self.word)))
+                    {
+                        self.forward_word(&mut output);
                     }
                 }
-                output.append(&mut self.pending);
-                self.forwarding_line = true;
+                continue;
             }
+
+            let removed = self.finish_word(&mut output);
+            if matches!(byte, b' ' | b'\t') && (removed || self.awaiting_option) {
+                continue;
+            }
+            self.finish_option();
+            output.push(byte);
+            self.has_message |= !byte.is_ascii_whitespace() && !byte.is_ascii_control();
         }
-        input.command_pending = !self.pending.is_empty();
+
+        input.command_pending =
+            !self.word.is_empty() || self.awaiting_option || self.toggle.is_some();
         if output.is_empty() {
             Ok(())
         } else {
             input.write(&output)
         }
+    }
+
+    fn finish_word(&mut self, output: &mut Vec<u8>) -> bool {
+        match self.word.as_slice() {
+            TOGGLE => {
+                self.finish_option();
+                self.awaiting_option = true;
+            }
+            b"off" if self.awaiting_option => self.record_toggle(false),
+            b"then" if self.awaiting_option => self.record_toggle(true),
+            _ => {
+                self.forward_word(output);
+                return false;
+            }
+        }
+        self.word.clear();
+        true
+    }
+
+    fn record_toggle(&mut self, armed: bool) {
+        self.multiple |= self.toggle.replace(armed).is_some();
+        self.awaiting_option = false;
+    }
+
+    fn finish_option(&mut self) {
+        if self.awaiting_option {
+            self.record_toggle(true);
+        }
+    }
+
+    fn forward_word(&mut self, output: &mut Vec<u8>) {
+        if !self.word.is_empty() {
+            self.finish_option();
+            output.append(&mut self.word);
+            self.has_message = true;
+        }
+    }
+
+    fn clear_submission(&mut self) {
+        self.word.clear();
+        self.awaiting_option = false;
+        self.has_message = false;
+        self.toggle = None;
+        self.multiple = false;
+    }
+
+    fn forward_escape(&mut self, byte: u8, output: &mut Vec<u8>) -> bool {
+        if byte == b'\x1b' {
+            self.finish_word(output);
+            self.escape.clear();
+            self.escape.push(byte);
+            output.push(byte);
+            return true;
+        }
+        if self.escape.is_empty() {
+            return false;
+        }
+        if self.escape == b"\x1b" && byte != b'[' {
+            if !self.pasting {
+                self.clear_submission();
+            }
+            self.escape.clear();
+            return false;
+        }
+
+        self.escape.push(byte);
+        output.push(byte);
+        if self.escape.len() < 32
+            && self.escape[2..]
+                .iter()
+                .all(|byte| (0x20..=0x3f).contains(byte))
+        {
+            return true;
+        }
+
+        match self.escape.as_slice() {
+            PASTE_START => self.pasting = true,
+            PASTE_END => self.pasting = false,
+            _ => {}
+        }
+        self.escape.clear();
+        true
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::{Input, LocalCommands};
+
+    #[derive(Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn toggles_when_submitting_a_directive_with_or_without_message_text() {
+        let capture = Capture::default();
+        let sent = Arc::clone(&capture.0);
+        let mut input = Input {
+            writer: Some(Box::new(capture)),
+            armed: false,
+            command_pending: false,
+            manual_at: None,
+        };
+        let mut commands = LocalCommands::default();
+
+        commands.forward(&mut input, b"\x1b[19;").unwrap();
+        commands.forward(&mut input, b"4R").unwrap();
+        commands.forward(&mut input, b"$y-to-").unwrap();
+        assert!(input.command_pending);
+        commands.forward(&mut input, b"all check").unwrap();
+        assert!(!input.armed);
+        commands.forward(&mut input, b" this\r\n").unwrap();
+        assert!(input.armed);
+        assert!(!input.command_pending);
+
+        commands.forward(&mut input, b"$y-to-all off\r\n").unwrap();
+        assert!(!input.armed);
+        commands
+            .forward(&mut input, b"keep going $y-to-all\r")
+            .unwrap();
+        assert!(input.armed);
+
+        commands
+            .forward(&mut input, b"\x1b[200~please $y-to-all off stop\x1b[201~\r")
+            .unwrap();
+        assert!(!input.armed);
+        commands
+            .forward(&mut input, b"\x1b[200~$y-to-all\x1b[201~\r")
+            .unwrap();
+        assert!(input.armed);
+        commands
+            .forward(
+                &mut input,
+                b"try $y-to-all-extra\r$y-to-all then continue\r",
+            )
+            .unwrap();
+        assert_eq!(
+            &*sent.lock().unwrap(),
+            b"\x1b[19;4Rcheck this\rkeep going \r\x1b[200~please stop\x1b[201~\r\x1b[200~\x1b[201~try $y-to-all-extra\rcontinue\r"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_directives_and_cancels_unsubmitted_changes() {
+        let capture = Capture::default();
+        let sent = Arc::clone(&capture.0);
+        let mut input = Input {
+            writer: Some(Box::new(capture)),
+            armed: false,
+            command_pending: false,
+            manual_at: None,
+        };
+        let mut commands = LocalCommands::default();
+        commands
+            .forward(&mut input, b"text $y-to-all $y-to-all off\r\n")
+            .unwrap();
+        commands
+            .forward(&mut input, b"$y-to-all$y-to-all\r")
+            .unwrap();
+        commands
+            .forward(&mut input, b"\x1b[200~$y-to-all\n$y-to-all\x1b[201~\r")
+            .unwrap();
+        assert!(!input.armed);
+        assert!(!input.command_pending);
+        assert!(!sent.lock().unwrap().contains(&b'\r'));
+
+        commands.forward(&mut input, b"$y-to-all\r").unwrap();
+        assert!(input.armed);
+        commands
+            .forward(&mut input, b"$y-to-all off please\x03\r")
+            .unwrap();
+        assert!(input.armed);
     }
 }
 

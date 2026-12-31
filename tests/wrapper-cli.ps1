@@ -1,3 +1,9 @@
+param(
+    [Parameter(Mandatory)]
+    [ValidateSet('Cargo', 'Scoop', 'WinGet', 'ZIP')]
+    [string]$Installer
+)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root 'out'
@@ -49,74 +55,154 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
     }
 }
 
+function Test-PackageManagerWrapper([string]$Label, [string]$Cli) {
+    $bin = Split-Path -Parent $Cli
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (($userPath -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains $bin) {
+        throw "$Label did not add '$bin' to the user PATH."
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $bin 'y-desktop.exe') -PathType Leaf)) {
+        throw "$Label did not install the y-desktop alias."
+    }
+    Test-YWrapper "$Label y codex" $Cli
+}
+
+if ($Installer -eq 'Cargo') {
+    $revision = git -C $root rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Could not identify the commit to install with Cargo.' }
+    $gitUrl = if ($env:GITHUB_REPOSITORY) {
+        "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git"
+    } else {
+        ([uri]$root).AbsoluteUri
+    }
+    $cargo = Join-Path $test 'cargo'
+    cargo install --locked --git $gitUrl --rev $revision --root $cargo --target-dir (Join-Path $out 'rust-target')
+    if ($LASTEXITCODE) { throw 'Cargo Git install failed.' }
+    $cargoCli = Join-Path $cargo 'bin\y.exe'
+    if (!(Test-Path -LiteralPath (Join-Path $cargo 'bin\y-desktop.exe') -PathType Leaf)) {
+        throw 'Cargo did not install y-desktop.'
+    }
+    Test-YWrapper 'Cargo install y codex' $cargoCli
+    Test-YWrapper 'Y all off at launch, toggle commands, and clarification behavior' $cargoCli 'codex approvals "words with spaces"'
+    Test-YWrapper 'Explicit --to-all still works' $cargoCli 'codex --to-all armed "words with spaces"'
+    return
+}
+
+$zip = Join-Path $out 'Y-Windows.zip'
+if ($Installer -eq 'ZIP') {
+    $portable = Join-Path $test 'zip'
+    Expand-Archive -LiteralPath $zip -DestinationPath $portable
+    $portableSetup = Join-Path $portable 'y-windows\setup.ps1'
+    $portableCli = Join-Path $portable 'y-windows\out\y.exe'
+    $portableBin = Split-Path -Parent $portableCli
+    try {
+        & $portableSetup -Cli
+        & $portableSetup -Cli
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if (@($userPath -split ';' | Where-Object { $_ -eq $portableBin }).Count -ne 1) {
+            throw 'ZIP setup must save one copy of the bundle path in the user PATH.'
+        }
+        $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        Test-YWrapper 'ZIP install y codex in a fresh shell' $portableCli -Path "$machinePath;$userPath"
+    } finally {
+        & $portableSetup -Cli -Remove
+    }
+    if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $portableBin) {
+        throw 'ZIP removal left the bundle on the user PATH.'
+    }
+
+    $skill = Join-Path $portable 'y-to-all\SKILL.md'
+    if ((Get-FileHash -LiteralPath $skill).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root '.agents\skills\y-to-all\SKILL.md')).Hash) {
+        throw 'The ZIP does not contain the current y-to-all skill.'
+    }
+    $instructions = Get-Content -Raw -LiteralPath $skill
+    if ($instructions -cnotmatch '(?m)^name: y-to-all\r?$' -or
+        !$instructions.Contains('& $env:Y_PTY_CLI to-all') -or !$instructions.Contains('to-all off')) {
+        throw 'The packaged y-to-all skill must identify itself and document enabling and disabling Y all.'
+    }
+    'Packaged y-to-all skill passed.'
+    return
+}
+
 $version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
 $releaseUrl = "https://github.com/seaweed8888/y/releases/download/v$version"
-$scoop = Get-Content -Raw -LiteralPath (Join-Path $out 'y-windows.json') | ConvertFrom-Json
-if ($scoop.version -cne $version -or $scoop.architecture.'64bit'.url -cne "$releaseUrl/Y-Windows.zip") {
-    throw 'Scoop manifest must point to the Windows ZIP for the Cargo version.'
-}
-$zip = Join-Path $out 'Y-Windows.zip'
-$portable = Join-Path $test 'scoop'
-Expand-Archive -LiteralPath $zip -DestinationPath $portable
-if ($scoop.architecture.'64bit'.hash -ne (Get-FileHash -LiteralPath $zip).Hash) {
-    throw 'Scoop manifest checksum does not match the ZIP.'
-}
-$scoopAlias = @($scoop.bin.Where({ $_[1] -ceq 'y' }))
-if ($scoopAlias.Count -ne 1) { throw 'Scoop must declare one y alias.' }
-$scoopCli = Join-Path (Join-Path $portable $scoop.extract_dir) $scoopAlias[0][0]
-Test-YWrapper 'Scoop package y codex' $scoopCli
+$downloads = Join-Path $test 'downloads'
+[IO.Directory]::CreateDirectory($downloads) | Out-Null
+$info = [Diagnostics.ProcessStartInfo]::new((Get-Command python.exe).Source)
+$info.WorkingDirectory = $downloads
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardOutput = $true
+$info.ArgumentList.Add('-u')
+$info.ArgumentList.Add('-c')
+$info.ArgumentList.Add(@"
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
-$portableSetup = Join-Path (Join-Path $portable $scoop.extract_dir) 'setup.ps1'
-$portableBin = Split-Path -Parent $scoopCli
+with ThreadingHTTPServer(('127.0.0.1', 0), SimpleHTTPRequestHandler) as server:
+    print(server.server_port)
+    server.serve_forever()
+"@)
+$server = [Diagnostics.Process]::Start($info)
 try {
-    & $portableSetup -Cli
-    & $portableSetup -Cli
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (@($userPath -split ';' | Where-Object { $_ -eq $portableBin }).Count -ne 1) {
-        throw 'ZIP setup must save one copy of the bundle path in the user PATH.'
+    $port = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+    if ($port -notmatch '^[0-9]+$') { throw 'The package download server did not report its port.' }
+    $downloadUrl = "http://127.0.0.1:$port"
+
+    # Serve the candidate ZIPs through HTTP before their release URLs exist.
+    if ($Installer -eq 'Scoop') {
+        $scoop = Get-Content -Raw -LiteralPath (Join-Path $out 'y-windows.json') | ConvertFrom-Json
+        if ($scoop.version -cne $version -or $scoop.architecture.'64bit'.url -cne "$releaseUrl/Y-Windows.zip") {
+            throw 'Scoop manifest must point to the Windows ZIP for the Cargo version.'
+        }
+        Copy-Item -LiteralPath $zip -Destination $downloads
+        $scoop.architecture.'64bit'.url = "$downloadUrl/Y-Windows.zip"
+        [IO.File]::WriteAllText((Join-Path $downloads 'y-windows.json'), ($scoop | ConvertTo-Json -Depth 10))
+
+        $bootstrap = Join-Path $test 'scoop-install.ps1'
+        Invoke-WebRequest -Uri 'https://get.scoop.sh' -OutFile $bootstrap -MaximumRetryCount 2 -RetryIntervalSec 2
+        $scoopRoot = Join-Path $test 'scoop'
+        pwsh -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ScoopDir $scoopRoot -RunAsAdmin
+        if ($LASTEXITCODE) { throw 'Scoop bootstrap failed.' }
+        & (Join-Path $scoopRoot 'shims\scoop.ps1') install --no-update-scoop "$downloadUrl/y-windows.json"
+        if ($LASTEXITCODE) { throw 'Scoop install failed.' }
+        Test-PackageManagerWrapper 'Scoop install' (Join-Path $scoopRoot 'shims\y.exe')
+        return
     }
-    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    Test-YWrapper 'ZIP install y codex in a fresh shell' $scoopCli -Path "$machinePath;$userPath"
+
+    $wingetManifests = Join-Path $test 'winget-manifests'
+    Expand-Archive -LiteralPath (Join-Path $out 'Y-WinGet.zip') -DestinationPath $wingetManifests
+    winget validate --manifest $wingetManifests --disable-interactivity
+    if ($LASTEXITCODE) { throw 'WinGet manifest validation failed.' }
+    $installerYaml = Join-Path $wingetManifests 'Seaweed8888.Y.installer.yaml'
+    $wingetManifest = [IO.File]::ReadAllText($installerYaml)
+    $wingetUrl = [regex]::Match($wingetManifest, '(?m)^    InstallerUrl: ([^\r\n]+)\r?$')
+    if ($wingetUrl.Groups[1].Value -cne "$releaseUrl/Y-Windows-WinGet.zip") {
+        throw 'WinGet manifest must point to the WinGet ZIP for the Cargo version.'
+    }
+    Copy-Item -LiteralPath (Join-Path $out 'Y-Windows-WinGet.zip') -Destination $downloads
+    [IO.File]::WriteAllText($installerYaml, $wingetManifest.Replace($wingetUrl.Groups[1].Value, "$downloadUrl/Y-Windows-WinGet.zip"))
+
+    $settings = winget settings export | Out-String
+    if ($LASTEXITCODE) { throw 'Could not read WinGet settings.' }
+    $enableLocalManifests = $settings -notmatch '"LocalManifestFiles"\s*:\s*true'
+    if ($enableLocalManifests) {
+        winget settings --enable LocalManifestFiles
+        if ($LASTEXITCODE) { throw 'Could not enable WinGet local manifests.' }
+    }
+    try {
+        winget install --manifest $wingetManifests --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($LASTEXITCODE) { throw 'WinGet install failed.' }
+        Test-PackageManagerWrapper 'WinGet install' (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\y.exe')
+    } finally {
+        if ($enableLocalManifests) {
+            winget settings --disable LocalManifestFiles
+            if ($LASTEXITCODE) { throw 'Could not restore the WinGet local manifest setting.' }
+        }
+    }
 } finally {
-    & $portableSetup -Cli -Remove
+    if (!$server.HasExited) {
+        $server.Kill()
+        $server.WaitForExit()
+    }
+    $server.Dispose()
 }
-if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $portableBin) {
-    throw 'ZIP removal left the bundle on the user PATH.'
-}
-
-$skill = Join-Path $portable 'y-to-all\SKILL.md'
-if ((Get-FileHash -LiteralPath $skill).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root '.agents\skills\y-to-all\SKILL.md')).Hash) {
-    throw 'The ZIP does not contain the current y-to-all skill.'
-}
-$instructions = Get-Content -Raw -LiteralPath $skill
-if ($instructions -cnotmatch '(?m)^name: y-to-all\r?$' -or
-    !$instructions.Contains('& $env:Y_PTY_CLI to-all') -or !$instructions.Contains('to-all off')) {
-    throw 'The packaged y-to-all skill must identify itself and document enabling and disabling Y all.'
-}
-'Packaged y-to-all skill passed.'
-
-$wingetManifests = Join-Path $test 'winget-manifests'
-Expand-Archive -LiteralPath (Join-Path $out 'Y-WinGet.zip') -DestinationPath $wingetManifests
-winget validate --manifest $wingetManifests --disable-interactivity
-if ($LASTEXITCODE) { throw 'WinGet manifest validation failed.' }
-$wingetManifest = Get-Content -Raw -LiteralPath (Join-Path $wingetManifests 'Seaweed8888.Y.installer.yaml')
-$wingetUrl = [regex]::Match($wingetManifest, '(?m)^    InstallerUrl: ([^\r\n]+)\r?$')
-if ($wingetUrl.Groups[1].Value -cne "$releaseUrl/Y-Windows-WinGet.zip") {
-    throw 'WinGet manifest must point to the WinGet ZIP for the Cargo version.'
-}
-$wingetAlias = [regex]::Match($wingetManifest, '(?m)^  - RelativeFilePath: ([^\r\n]+)\r?\n    PortableCommandAlias: y\r?$')
-$wingetZip = Join-Path $out 'Y-Windows-WinGet.zip'
-if (!$wingetAlias.Success -or !$wingetManifest.Contains((Get-FileHash -LiteralPath $wingetZip).Hash)) {
-    throw 'WinGet manifest y alias or ZIP checksum is incorrect.'
-}
-$winget = Join-Path $test 'winget'
-Expand-Archive -LiteralPath $wingetZip -DestinationPath $winget
-Test-YWrapper 'WinGet package y codex' (Join-Path $winget $wingetAlias.Groups[1].Value)
-
-$cargo = Join-Path $test 'cargo'
-cargo install --locked --path $root --root $cargo --target-dir (Join-Path $out 'rust-target')
-if ($LASTEXITCODE -ne 0) { throw 'Cargo install failed.' }
-$cargoCli = Join-Path $cargo 'bin\y.exe'
-Test-YWrapper 'Cargo install y codex' $cargoCli
-Test-YWrapper 'Y all off at launch, toggle commands, and clarification behavior' $cargoCli 'codex approvals "words with spaces"'
-Test-YWrapper 'Explicit --to-all still works' $cargoCli 'codex --to-all armed "words with spaces"'

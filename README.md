@@ -25,7 +25,7 @@ y codex
 .\out\YHook.exe run -- pwsh
 ```
 
-`y codex` starts with Codex's usual approval behavior. In the wrapped Codex terminal, submit `$y-to-all` on its own to enable Y approvals for that session. Submit `$y-to-all off` on its own to return to Codex's usual approval flow. You can opt in at launch with `y codex --to-all`. Codex arguments follow `codex`, for example `y codex resume`. Codex app sessions use the app's approval controls.
+`y codex` starts with Codex's usual approval behavior. In the wrapped Codex terminal, include `$y-to-all` anywhere in a prompt to enable Y approvals for that session, or `$y-to-all off` to return to Codex's usual approval flow. Either works on its own. Submit one Y permission command per prompt. You can opt in at launch with `y codex --to-all`. Codex arguments follow `codex`, for example `y codex resume`. Codex app sessions use the app's approval controls.
 
 Y accepts the highlighted one-time option in recognized Codex command, terminal input, network, permission grant, file-edit, and MCP menus. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and human-required checkpoints stay manual.
 
@@ -70,7 +70,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 ## Verify changes
 
-Windows CI checks Rust formatting and unit tests, CLI setup, the Scoop and WinGet package metadata, and `y codex` and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
+Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Each install must run `y codex` successfully before a tagged release can publish. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
