@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-31T04:30:17Z",
+  "title": "Design system for Y",
+  "extensions": {
+    "typographyMeta": {
+      "heading": {
+        "displayName": "Session heading",
+        "purpose": "Dashboard title for the selected session."
+      },
+      "secondary": {
+        "displayName": "Metadata",
+        "purpose": "Workspace paths and session status."
+      },
+      "code": {
+        "displayName": "Command",
+        "purpose": "Permission payloads."
+      }
+    }
+  },
+  "components": [
+    {
+      "name": "Allow",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Approve the selected permission request.",
+      "html": "<button class=\"allow\">Allow</button>",
+      "css": ".allow{min-height:32px;background:#005FB8;color:#fff;border:1px solid #005FB8;border-radius:5px;padding:6px 13px;font:600 14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.allow:hover{opacity:.83}.allow:active{opacity:.67}.allow:focus-visible{outline:2px solid #004886;outline-offset:2px}"
+    },
+    {
+      "name": "Deny",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Deny the selected permission request.",
+      "html": "<button class=\"deny\">Deny</button>",
+      "css": ".deny{min-height:32px;background:#fff;color:#192435;border:1px solid #D6DEE8;border-radius:5px;padding:6px 13px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.deny:hover{opacity:.83}.deny:focus-visible{outline:2px solid #004886;outline-offset:2px}"
+    },
+    {
+      "name": "Workspace selector",
+      "kind": "input",
+      "refersTo": "workspace-selector",
+      "description": "Filter the dashboard by working folder.",
+      "html": "<select class=\"workspaces\" aria-label=\"Workspaces\"><option>All workspaces</option><option>Desktop app</option></select>",
+      "css": ".workspaces{height:33px;width:210px;background:#fff;color:#192435;border:1px solid #D6DEE8;border-radius:5px;padding:0 10px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.workspaces:focus-visible{outline:2px solid #004886}"
+    },
+    {
+      "name": "Selected session",
+      "kind": "nav",
+      "refersTo": "session-row",
+      "description": "Show the agent, session, folder, and status.",
+      "html": "<button class=\"session\" aria-pressed=\"true\"><strong>Codex · 4c889712</strong><span>Desktop app · Connected</span></button>",
+      "css": ".session{display:grid;gap:3px;text-align:left;background:#DCEBFC;color:#192435;border:1px solid transparent;border-radius:5px;padding:9px 12px;font:14px 'Segoe UI Variable Text','Segoe UI',sans-serif}.session span{color:#505E73;font-size:13px}.session:focus-visible{outline:2px solid #004886}"
+    }
+  ],
+  "narrative": {
+    "overview": "The popup and dashboard put the originating session and workspace before the request and its actions.",
+    "layout": "The dashboard uses a workspace rail. The popup opens in the bottom-right work area without activation."
+  }
+}
