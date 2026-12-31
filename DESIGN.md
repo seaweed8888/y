@@ -99,6 +99,7 @@ Custom button corners are 5 DIPs. The workspace picker and list follow native Wi
 ## Components
 
 - Allow and Send reply use the primary button. Deny uses the outlined button. Sessions and Close use quiet buttons.
+- The Repeat Y card shows the automatic approval state and count for the selected agent session. For a direct request, the card shows the state of Y all (`$y-to-all`). The popup identifies the active mode, and the tray tooltip shows when Y all is on.
 - The workspace filter uses full paths when folder names match. Session rows show the agent, session identifier, folder, and status.
 - The popup keeps the current request while it waits for an answer. The header shows session identity and workspace path. Hover reveals the full path when the label is trimmed.
 

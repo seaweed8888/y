@@ -322,6 +322,17 @@ impl App {
                     response.send(Packet::default());
                     self.open(None);
                 }
+                Notice::Request(_, packet, response) if packet.event == "EnableYAll" => {
+                    if response.alive() {
+                        let decision = if self.model.enable_y_all(Instant::now()) {
+                            self.tray_icon(NIM_MODIFY);
+                            "enabled"
+                        } else {
+                            "paused"
+                        };
+                        response.send(Packet::answer(decision, None));
+                    }
+                }
                 Notice::Request(id, packet, response) => {
                     if response.alive() && self.model.receive(id, packet, Instant::now()) {
                         self.replies.insert(id, response);
@@ -335,6 +346,7 @@ impl App {
                 }
                 Notice::ListenerFailed(error) => {
                     self.model.set_paused(true);
+                    self.tray_icon(NIM_MODIFY);
                     MessageBoxW(
                         self.host,
                         wide(error.to_string()).as_ptr(),
@@ -529,11 +541,13 @@ impl App {
             .iter()
             .filter(|s| s.repeat_since.is_some())
             .count();
-        let suffix = if armed == 0 {
-            String::new()
-        } else {
-            format!("  ·  Repeat Y on for {armed}")
-        };
+        let mut suffix = String::new();
+        if self.model.y_all_since.is_some() {
+            suffix.push_str("  ·  Y all on");
+        }
+        if armed != 0 {
+            suffix.push_str(&format!("  ·  Repeat Y on for {armed}"));
+        }
         let summary = if self.model.paused {
             "Paused".to_owned()
         } else {
@@ -557,13 +571,22 @@ impl App {
         if let Some(session) = session {
             view.set(D_TITLE, &session.name());
             view.workspace_path(D_PATH, &session.workspace);
-            let on = session.repeat_since.is_some();
+            let local = session.agent == "local";
+            let on = self.model.repeat_since(session).is_some();
+            view.set(D_REPEAT_LABEL, if local { "Y all" } else { "Repeat Y" });
             view.set(D_REPEAT, if on { "Turn off" } else { "Turn on" });
             view.enable(
                 D_REPEAT,
                 !self.model.paused && !session.ended && session.agent != "ask",
             );
-            let status = if on {
+            let status = if local {
+                if on {
+                    "On for local Y requests."
+                } else {
+                    "Run y to-all to enable."
+                }
+                .into()
+            } else if on {
                 format!(
                     "On for this session. Approved {} automatically.",
                     session.repeated
@@ -607,6 +630,9 @@ impl App {
             self.request_rows.len() > 1,
             reply,
         );
+        if session.is_some_and(|session| session.agent == "local") {
+            view.show(D_REPEAT, false);
+        }
     }
 
     unsafe fn render_popup(&mut self) {
@@ -659,7 +685,7 @@ impl App {
 
         let session = self.model.session(request.session).unwrap();
         let reply = !request.permission();
-        let repeat = request.permission() && session.repeat_since.is_some();
+        let repeat = request.permission() && self.model.repeat_since(session).is_some();
         let body = request.details();
         let lines = body
             .lines()
@@ -701,7 +727,14 @@ impl App {
                 self.drafts.get(&request.id).map_or("", String::as_str),
             );
         }
-        view.set(P_REPEAT, "Repeat Y is on for this session.");
+        view.set(
+            P_REPEAT,
+            if session.agent == "local" {
+                "Y all is on."
+            } else {
+                "Repeat Y is on for this session."
+            },
+        );
         view.set(
             P_QUEUE,
             &if self.model.pending.len() > 1 {
@@ -895,7 +928,13 @@ impl App {
             hIcon: self.icon,
             ..zeroed()
         };
-        let tip = wide(if self.model.paused { "Y (paused)" } else { "Y" });
+        let tip = wide(if self.model.paused {
+            "Y (paused)"
+        } else if self.model.y_all_since.is_some() {
+            "Y (Y all on)"
+        } else {
+            "Y"
+        });
         data.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(operation, &data);
     }

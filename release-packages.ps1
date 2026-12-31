@@ -9,10 +9,14 @@ if ($cargo -notmatch ('(?m)^version = "' + [regex]::Escape($Version) + '"\r?$'))
     throw "Release version $Version does not match Cargo.toml."
 }
 & (Join-Path $root 'package.ps1')
+& (Join-Path $root 'package.ps1') -WinGet
+$wingetAsset = 'Y-Windows-WinGet.zip'
+$wingetHash = (Get-FileHash -LiteralPath (Join-Path $out $wingetAsset) -Algorithm SHA256).Hash
 $asset = 'Y-Windows.zip'
 $hash = (Get-FileHash -LiteralPath (Join-Path $out $asset) -Algorithm SHA256).Hash
 $repo = 'https://github.com/seaweed8888/y'
 $url = "$repo/releases/download/v$Version/$asset"
+$wingetUrl = "$repo/releases/download/v$Version/$wingetAsset"
 $encoding = [Text.UTF8Encoding]::new($false)
 
 $scoop = [ordered]@{
@@ -54,15 +58,15 @@ PackageVersion: $Version
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-  - RelativeFilePath: y-windows/out/YHook.exe
+  - RelativeFilePath: y-windows/out/y.exe
     PortableCommandAlias: y
-  - RelativeFilePath: y-windows/out/Y.exe
+  - RelativeFilePath: y-windows/out/y-desktop.exe
     PortableCommandAlias: y-desktop
 MinimumOSVersion: 10.0.22000.0
 Installers:
   - Architecture: x64
-    InstallerUrl: $url
-    InstallerSha256: $hash
+    InstallerUrl: $wingetUrl
+    InstallerSha256: $wingetHash
 ManifestType: installer
 ManifestVersion: $manifestVersion
 "@

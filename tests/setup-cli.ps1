@@ -49,10 +49,23 @@ if ((Get-FileHash -LiteralPath $hook).Hash -ne (Get-FileHash -LiteralPath $Cli).
 }
 $original = [IO.File]::ReadAllText($codexFile)
 $config = $original | ConvertFrom-Json
-$expected = '"' + $hook.Replace('\','/') + '" codex'
-if ($config.hooks.PermissionRequest[1].hooks[0].command -cne $expected -or
+$legacyCommand = '"' + $hook.Replace('\','/') + '" codex'
+$expected = $config.hooks.PermissionRequest[1].hooks[0].command
+$prefix = 'powershell.exe -NoProfile -NonInteractive -EncodedCommand '
+if (!$expected.StartsWith($prefix, [StringComparison]::Ordinal) -or
     $config.hooks.PermissionRequest[0].hooks[0].command -cne 'existing') {
-    throw 'Codex setup did not add the expected hook alongside the existing handler.'
+    throw 'Codex setup did not register a PowerShell launcher alongside the existing handler.'
+}
+$invocation = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($expected.Substring($prefix.Length)))
+if ($invocation -cne ("& '" + $hook.Replace("'", "''") + "' codex; exit " + '$LASTEXITCODE')) {
+    throw 'The Codex launcher does not invoke the installed hook.'
+}
+
+$config.hooks.PermissionRequest[1].hooks[0].command = $legacyCommand
+[IO.File]::WriteAllText($codexFile, ($config | ConvertTo-Json -Depth 100))
+Invoke-Y 'setup codex --no-start'
+if ([IO.File]::ReadAllText($codexFile) -cne $original) {
+    throw 'Codex setup did not replace the legacy hook in place.'
 }
 if ((Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json).hooks) {
     throw 'Codex setup changed Claude settings.'
@@ -65,7 +78,7 @@ if ([IO.File]::ReadAllText($codexFile) -cne $original -or [IO.File]::ReadAllText
 }
 Invoke-Y 'setup claude --no-start'
 $config = Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json
-if ($config.hooks.PermissionRequest[0].hooks[0].command -cne ($expected -replace ' codex$', ' claude')) {
+if ($config.hooks.PermissionRequest[0].hooks[0].command -cne ($legacyCommand -replace ' codex$', ' claude')) {
     throw 'Claude is not using the shared stable hook.'
 }
 

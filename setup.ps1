@@ -54,7 +54,14 @@ foreach ($client in $Agent) {
         if (!$PSCmdlet.ShouldProcess($directory, "Create $client configuration directory")) { continue }
         [IO.Directory]::CreateDirectory($directory) | Out-Null
     }
-    $command = '"' + ($hook -replace '\\','/') + '" ' + $agentName
+    $legacyCommand = '"' + ($hook -replace '\\','/') + '" ' + $agentName
+    $command = $legacyCommand
+    if ($client -eq 'Codex') {
+        # Encode the invocation so either cmd or PowerShell can launch paths with special characters.
+        $invoke = "& '" + $hook.Replace("'", "''") + "' codex; exit " + '$LASTEXITCODE'
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($invoke))
+        $command = 'powershell.exe -NoProfile -NonInteractive -EncodedCommand ' + $encoded
+    }
     $exists = Test-Path -LiteralPath $target -PathType Leaf
     if (!$exists -and $Remove) { continue }
     if ($exists) {
@@ -80,13 +87,19 @@ foreach ($client in $Agent) {
         if ($null -ne $property -and $property.Value -isnot [array]) { throw "Expected an array for $event in $target." }
         $groups = @()
         if ($property) { $groups = @($property.Value) }
+        if ($legacyCommand -cne $command -and !$Remove) {
+            foreach ($handler in $groups.hooks | Where-Object { $_.type -eq 'command' -and $_.command -ceq $legacyCommand }) {
+                $handler.command = $command
+                $changed = $true
+            }
+        }
         if ($Remove) {
             $kept = @(
                 foreach ($group in $groups) {
-                    $ours = @($group.hooks | Where-Object { $_.type -eq 'command' -and $_.command -ceq $command })
+                    $ours = @($group.hooks | Where-Object { $_.type -eq 'command' -and $_.command -cin @($command, $legacyCommand) })
                     if ($ours.Count) {
                         $changed = $true
-                        $group.hooks = @($group.hooks | Where-Object { $_.type -ne 'command' -or $_.command -cne $command })
+                        $group.hooks = @($group.hooks | Where-Object { $_.type -ne 'command' -or $_.command -cnotin @($command, $legacyCommand) })
                         if (!$group.hooks.Count) { continue }
                     }
                     $group

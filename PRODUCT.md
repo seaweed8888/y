@@ -18,9 +18,10 @@ Y brings agent approvals and turn-completion replies to a bottom-right popup. Th
 
 - Show the originating session, workspace, and request before the user decides.
 - Route each decision or reply back to the agent hook that requested it.
-- Enable Repeat Y per session. An armed session's permission requests are allowed after a two-second grace period.
-- Pause hands queued requests back to their agents and turns off all Repeat Y switches.
-- Keep agent communication local to the current Windows account and desktop session. The session list and Repeat Y settings reset on exit.
+- **Y all** (`$y-to-all`) allows recognized one-time approval prompts in an armed `y run` session. Outside the PTY, it allows direct Windows `y request` prompts after one second.
+- **Repeat Y** answers supported permission requests for a selected agent session after one second. The agent retains control of its permission settings and sandbox.
+- Pause returns queued requests to their callers and turns off Y all and every Repeat Y switch.
+- Keep agent communication local to the current Windows account and desktop session. The session list and automatic approval settings reset on exit.
 
 ## Stack
 

@@ -5,7 +5,7 @@ use std::{
 
 use crate::protocol::{Packet, supported_tool};
 
-const REPEAT_GRACE: Duration = Duration::from_secs(2);
+const REPEAT_GRACE: Duration = Duration::from_secs(1);
 const SESSION_LIMIT: usize = 150;
 
 pub struct Session {
@@ -39,6 +39,7 @@ pub fn agent_name(agent: &str) -> &'static str {
     match agent {
         "codex" => "Codex",
         "claude" => "Claude Code",
+        "local" => "Y request",
         _ => "Question",
     }
 }
@@ -103,6 +104,7 @@ pub struct Model {
     pub pending: VecDeque<Request>,
     pub responses: Vec<(u64, Packet)>,
     pub paused: bool,
+    pub y_all_since: Option<Instant>,
     last_session_key: u64,
 }
 
@@ -117,10 +119,15 @@ impl Model {
 
     pub fn receive(&mut self, id: u64, packet: Packet, now: Instant) -> bool {
         let event = packet.event.as_str();
-        if !matches!(packet.agent.as_str(), "codex" | "claude" | "ask")
+        let valid_event = match packet.agent.as_str() {
+            "ask" => event == "Ask",
+            "local" => event == "PermissionRequest",
+            "codex" | "claude" => event != "Ask",
+            _ => false,
+        };
+        if !valid_event
             || packet.session.trim().is_empty()
             || packet.session.len() > 240
-            || (packet.agent == "ask") != (event == "Ask")
             || (event == "PermissionRequest" && !supported_tool(packet.tool.as_deref()))
         {
             return false;
@@ -227,7 +234,7 @@ impl Model {
             _ => {}
         }
         if self.paused || session.ended || !packet.waits() {
-            if event == "Ask" {
+            if matches!(packet.agent.as_str(), "ask" | "local") {
                 self.sessions.retain(|s| s.key != key);
             }
             return false;
@@ -251,7 +258,7 @@ impl Model {
             return;
         };
         let request = self.pending.remove(index).unwrap();
-        if request.packet.event == "Ask" {
+        if matches!(request.packet.agent.as_str(), "ask" | "local") {
             self.sessions
                 .retain(|session| session.key != request.session);
         } else if request.permission()
@@ -278,6 +285,7 @@ impl Model {
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         if paused {
+            self.y_all_since = None;
             for session in &mut self.sessions {
                 session.repeat_since = None;
             }
@@ -289,10 +297,9 @@ impl Model {
 
     pub fn toggle_repeat(&mut self, key: u64, now: Instant) {
         if !self.paused
-            && let Some(session) = self
-                .sessions
-                .iter_mut()
-                .find(|s| s.key == key && !s.ended && s.agent != "ask")
+            && let Some(session) = self.sessions.iter_mut().find(|s| {
+                s.key == key && !s.ended && matches!(s.agent.as_str(), "codex" | "claude")
+            })
         {
             session.repeat_since = if session.repeat_since.is_none() {
                 Some(now)
@@ -302,11 +309,27 @@ impl Model {
         }
     }
 
+    pub fn enable_y_all(&mut self, now: Instant) -> bool {
+        if self.paused {
+            return false;
+        }
+        self.y_all_since.get_or_insert(now);
+        true
+    }
+
+    pub fn repeat_since(&self, session: &Session) -> Option<Instant> {
+        if session.agent == "local" {
+            self.y_all_since
+        } else {
+            session.repeat_since
+        }
+    }
+
     fn deadline(&self, request: &Request) -> Option<Instant> {
         if self.paused || !request.permission() {
             return None;
         }
-        let since = self.session(request.session)?.repeat_since?;
+        let since = self.repeat_since(self.session(request.session)?)?;
         Some(request.arrived.max(since) + REPEAT_GRACE)
     }
 
@@ -359,9 +382,9 @@ mod tests {
         assert!(model.receive(1, approval("codex", "one"), now));
         assert!(model.receive(2, approval("claude", "one"), now));
         model.toggle_repeat(model.sessions[0].key, now);
-        model.repeat_due(now + Duration::from_secs(1), |_| true);
+        model.repeat_due(now + Duration::from_millis(999), |_| true);
         assert!(model.responses.is_empty());
-        model.repeat_due(now + Duration::from_secs(2), |_| true);
+        model.repeat_due(now + Duration::from_secs(1), |_| true);
         assert_eq!(
             (
                 model.responses[0].0,
@@ -373,6 +396,34 @@ mod tests {
         model.set_paused(true);
         assert!(model.pending.is_empty());
         assert!(model.sessions.iter().all(|s| s.repeat_since.is_none()));
+    }
+
+    #[test]
+    fn y_all_approves_only_direct_requests_and_pause_disarms() {
+        let now = Instant::now();
+        let mut model = Model::default();
+        assert!(model.receive(1, approval("local", "one"), now));
+        assert!(model.receive(2, approval("codex", "two"), now));
+        assert!(model.enable_y_all(now));
+        assert!(model.receive(3, approval("local", "three"), now));
+        assert!(model.receive(4, approval("claude", "four"), now));
+        model.repeat_due(now + Duration::from_millis(999), |_| true);
+        assert!(model.responses.is_empty());
+        model.repeat_due(now + Duration::from_secs(1), |_| true);
+        let approved = model
+            .responses
+            .iter()
+            .map(|(id, reply)| (*id, reply.decision.as_deref()));
+        assert!(approved.eq([(1, Some("allow")), (3, Some("allow"))]));
+        assert!(model.request(2).is_some());
+        assert!(model.request(4).is_some());
+        assert!(model.sessions.iter().all(|s| s.agent != "local"));
+
+        model.set_paused(true);
+        assert!(!model.enable_y_all(now));
+        model.set_paused(false);
+        assert!(model.receive(5, approval("local", "five"), now));
+        assert!(model.next_repeat().is_none());
     }
 
     #[test]

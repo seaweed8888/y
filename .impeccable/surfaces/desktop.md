@@ -11,7 +11,7 @@ Show which session owns each request before the user acts.
 Windows 11 Fluent typography, solid system-theme surfaces, and blue primary actions. See [DESIGN.md](../../DESIGN.md) for the visual tokens and layout.
 
 **Story**  
-Review a request above the taskbar, or open Sessions to switch workspaces, see pending requests, and control Repeat Y. Pause is available from both the dashboard and notification area.
+Review a request above the taskbar, or open Sessions to switch workspaces and see pending requests. Y all (`$y-to-all`) automatically chooses **Allow** on direct Y requests after one second. Repeat Y does the same for a selected agent session. Pause is available from both the dashboard and notification area.
 
 **First viewport**  
 The dashboard pairs a workspace and session rail with a detail pane. The popup presents the session and workspace, then the request and its actions. Arrival leaves the active app focused.

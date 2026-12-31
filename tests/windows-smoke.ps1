@@ -177,7 +177,13 @@ try {
     $null = Wait-For { (Read-Control $dashboard 102) -like '1 waiting*' } 'the resumed session'
     Start-Sleep -Milliseconds 2300
     if ($last.HasExited) { throw 'Resume re-armed Repeat Y.' }
-    'Windows smoke passed: workspace filtering, Repeat Y, popup placement, replies, Ask, cancellation, and pause.'
+    $yAll = Hook '$y-to-all' $null
+    if ((Result $yAll) -ne 'Y all is on for local Y requests.' -or $yAll.ExitCode -ne 0) { throw 'Y all did not turn on.' }
+    $local = Hook 'request "Open the local report?"' $null
+    if ((Result $local) -ne 'allow' -or $local.ExitCode -ne 0 -or $last.HasExited) {
+        throw 'Y all did not stay limited to direct Y requests.'
+    }
+    'Windows smoke passed: Y all, workspace filtering, Repeat Y, popup placement, replies, Ask, cancellation, and pause.'
 } finally {
     foreach ($client in $clients) { if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }; $client.Dispose() }
     if (!$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }
