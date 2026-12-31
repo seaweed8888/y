@@ -5,7 +5,9 @@ description: Set up, remove, or troubleshoot Y's Windows 11 tray app and Codex p
 
 Use this skill for requests about the Y tray app. Y receives local Codex hook events and presents permission requests and replies in a Windows popup.
 
-Locate `setup.ps1` and `out/Y.exe`. In a downloaded bundle, they are next to this skill file and in its `out` directory. In the source repository, they are at the repo root and its `out` directory.
+If the Y CLI is on PATH, run `y setup codex` when the user asks to connect Y. It registers the Codex hooks, installs this skill if missing, and starts the tray app. Run `y setup codex --remove` when the user asks to disconnect it.
+
+Otherwise, locate `setup.ps1` and `out/Y.exe`. In a downloaded bundle, they are next to this skill file and in its `out` directory. In the source repository, they are at the repo root and its `out` directory.
 
 - To connect Y when the user requests setup, run `setup.ps1 -Agent Codex` from that directory and launch `out/Y.exe`. If the binaries are missing, use the packaged build or build the source checkout with `build.ps1`.
 - Have the user open `/hooks` and trust the Y entries, then restart any Codex sessions that were open during setup. Each session must emit local hook events under the same Windows account and desktop session as Y.

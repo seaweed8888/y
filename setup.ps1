@@ -2,12 +2,36 @@
 param(
     [ValidateSet('Codex', 'Claude')]
     [string[]]$Agent = @('Codex', 'Claude'),
-    [switch]$Remove
+    [switch]$Remove,
+    [string]$ManagedFrom,
+    [string]$SkillSource
 )
 
 $ErrorActionPreference = 'Stop'
 $hook = Join-Path $PSScriptRoot 'out\YHook.exe'
-if (!$Remove -and !(Test-Path -LiteralPath $hook -PathType Leaf)) {
+if ($ManagedFrom) {
+    if (!$env:LOCALAPPDATA) { throw 'Windows LocalAppData is unavailable.' }
+    $managed = Join-Path $env:LOCALAPPDATA 'Y'
+    $hook = Join-Path $managed 'YHook.exe'
+    if (!$Remove) {
+        $existing = Test-Path -LiteralPath $hook -PathType Leaf
+        if ($existing -and ((Get-Item -LiteralPath $hook).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Managed hook path is a link. $hook"
+        }
+        $sameBinary = $existing -and ((Get-FileHash -LiteralPath $hook).Hash -eq (Get-FileHash -LiteralPath $ManagedFrom).Hash)
+        if (!$sameBinary -and $PSCmdlet.ShouldProcess($hook, 'Install the per-user Y hook executable')) {
+            [IO.Directory]::CreateDirectory($managed) | Out-Null
+            $staged = Join-Path $managed ('.y-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            try {
+                [IO.File]::Copy($ManagedFrom, $staged)
+                if ($existing) { Move-Item -LiteralPath $staged -Destination $hook -Force }
+                else { [IO.File]::Move($staged, $hook) }
+            } finally {
+                if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
+            }
+        }
+    }
+} elseif (!$Remove -and !(Test-Path -LiteralPath $hook -PathType Leaf)) {
     throw 'Build Y with build.ps1 before installing hooks.'
 }
 
@@ -23,8 +47,12 @@ foreach ($client in $Agent) {
         $events = @('SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'StopFailure', 'SessionEnd')
     }
     if (!(Test-Path -LiteralPath $directory -PathType Container)) {
-        Write-Output "Skipped $client because $directory does not exist."
-        continue
+        if (!$ManagedFrom -or $Remove) {
+            Write-Output "Skipped $client because $directory does not exist."
+            continue
+        }
+        if (!$PSCmdlet.ShouldProcess($directory, "Create $client configuration directory")) { continue }
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
     }
     $command = '"' + ($hook -replace '\\','/') + '" ' + $agentName
     $exists = Test-Path -LiteralPath $target -PathType Leaf
@@ -93,5 +121,13 @@ foreach ($client in $Agent) {
     }
 }
 if (!$Remove -and $Agent -contains 'Codex') {
+    if ($SkillSource) {
+        $skillDir = Join-Path $env:USERPROFILE '.agents\skills\y-windows'
+        $skill = Join-Path $skillDir 'SKILL.md'
+        if (!(Test-Path -LiteralPath $skill) -and $PSCmdlet.ShouldProcess($skill, 'Install the Y Codex skill')) {
+            [IO.Directory]::CreateDirectory($skillDir) | Out-Null
+            [IO.File]::Copy($SkillSource, $skill)
+        }
+    }
     Write-Output 'In Codex, open /hooks and trust the Y entries. Restart any agent sessions that are already running.'
 }

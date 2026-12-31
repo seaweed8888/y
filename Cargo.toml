@@ -1,18 +1,19 @@
 [package]
 name = "y"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A native Windows 11 tray app for Codex and Claude Code requests"
 repository = "https://github.com/seaweed8888/y"
 license = "MIT"
-default-run = "y"
+default-run = "y-desktop"
+include = ["/src/**", "/assets/Y.manifest", "/build.rs", "/setup.ps1", "/.agents/skills/y-windows/SKILL.md", "/LICENSE", "/README.md"]
 
 [[bin]]
-name = "y"
+name = "y-desktop"
 path = "src/main.rs"
 
 [[bin]]
-name = "yhook"
+name = "y"
 path = "src/bin/yhook.rs"
 
 [dependencies]

@@ -28,6 +28,6 @@ try {
 }
 
 $release = Join-Path $env:CARGO_TARGET_DIR 'release'
-Copy-Item -LiteralPath (Join-Path $release 'y.exe') -Destination (Join-Path $out 'Y.exe') -Force
-Copy-Item -LiteralPath (Join-Path $release 'yhook.exe') -Destination (Join-Path $out 'YHook.exe') -Force
+Copy-Item -LiteralPath (Join-Path $release 'y-desktop.exe') -Destination (Join-Path $out 'Y.exe') -Force
+Copy-Item -LiteralPath (Join-Path $release 'y.exe') -Destination (Join-Path $out 'YHook.exe') -Force
 Write-Output "Built $out\Y.exe and $out\YHook.exe"

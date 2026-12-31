@@ -2,6 +2,29 @@
 
 Y shows Codex and Claude Code permission prompts and replies in a bottom-right popup. The notification-area icon opens a dashboard that groups sessions by working folder.
 
+## Install from the CLI
+
+| Installer | Windows install command |
+| --- | --- |
+| Cargo | `cargo install --git https://github.com/seaweed8888/y.git --locked` |
+| Scoop | `scoop install https://github.com/seaweed8888/y/releases/latest/download/y-windows.json` |
+| WinGet | `winget install --exact --id Seaweed8888.Y` once the package is listed in the community source |
+
+Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v0.3.0`.
+
+Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
+
+Ask your Windows agent to install Y using an available package manager, then run one of these setup commands:
+
+```powershell
+y setup codex
+y setup claude
+```
+
+Setup registers the selected agent's hooks and starts the tray app. Codex setup also installs the `$y-windows` skill if missing. In Codex, trust the Y entries in `/hooks` and restart existing sessions. Turn on Repeat Y manually for each session you want to arm.
+
+Use `y start` to open the dashboard and `y ask "Which deployment target?"` to show a question. Run `y setup codex --remove` or `y setup claude --remove` before uninstalling. After upgrading, run setup again to refresh the per-user hook executable. If you previously connected a ZIP or source checkout, remove its hooks with that checkout's `setup.ps1 -Remove` before switching.
+
 ## Install as a Codex skill
 
 Download the **Y-Windows** artifact from a successful main-branch [Windows CI run](https://github.com/seaweed8888/y/actions/workflows/windows.yml). The Windows x64 bundle includes the tray app, the hook executable, and the skill.
@@ -42,7 +65,7 @@ Run `setup.ps1 -Remove` before moving or deleting the checkout.
 
 ## Verify changes
 
-Windows CI checks Rust formatting, runs the unit tests, and builds the release binaries. On an interactive Windows desktop, quit Y and run the smoke test after building.
+Windows CI checks Rust formatting, runs the unit tests, exercises CLI setup against isolated agent settings, and builds the release binaries. On an interactive Windows desktop, quit Y and run the smoke test after building.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1

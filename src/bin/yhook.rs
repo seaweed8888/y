@@ -1,4 +1,8 @@
 #[cfg(windows)]
+#[path = "cli/setup.rs"]
+mod setup;
+
+#[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use std::{
         env, io,
@@ -13,6 +17,13 @@ fn main() -> std::process::ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let mode = args.first().map(|arg| arg.to_string_lossy());
     let mode = mode.as_deref();
+    match mode {
+        Some("setup") => return setup::run(&args[1..]),
+        Some("start") if args.len() == 1 || (args.len() == 2 && args[1] == "--tray") => {
+            return setup::start(args.len() == 2);
+        }
+        _ => {}
+    }
     let ask = mode == Some("ask") && args.len() >= 2;
     let packet = if ask {
         let question = args[1..]
@@ -48,7 +59,9 @@ fn main() -> std::process::ExitCode {
             )
         })
     } else {
-        eprintln!("Usage: YHook.exe ask \"Your question\"");
+        eprintln!(
+            "Usage: y setup <codex|claude> [--remove], y start [--tray], or y ask \"Your question\""
+        );
         return ExitCode::from(2);
     };
 

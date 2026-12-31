@@ -23,6 +23,8 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
         run: .\build.ps1 -Test
+      - name: Verify installed CLI setup
+        run: .\tests\setup-cli.ps1
       - name: Package the Windows skill
         run: |
           .\package.ps1

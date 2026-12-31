@@ -955,15 +955,17 @@ fn selected(items: &[(u64, String)], key: Option<u64>) -> Option<usize> {
 }
 
 fn setup_command() -> String {
-    let path = env::current_exe()
-        .ok()
-        .and_then(|exe| {
-            exe.ancestors()
-                .skip(1)
-                .map(|folder| folder.join("setup.ps1"))
-                .find(|candidate| candidate.is_file())
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from("setup.ps1"));
+    let Some(path) = env::current_exe().ok().and_then(|exe| {
+        if exe.file_name()?.eq_ignore_ascii_case("y-desktop.exe") {
+            return None;
+        }
+        exe.ancestors()
+            .skip(1)
+            .map(|folder| folder.join("setup.ps1"))
+            .find(|candidate| candidate.is_file())
+    }) else {
+        return "y setup codex".into();
+    };
     format!(
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}'",
         path.to_string_lossy().replace('\'', "''")
