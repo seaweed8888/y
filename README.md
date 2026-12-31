@@ -2,6 +2,16 @@
 
 Y shows Codex and Claude Code permission prompts and replies in a bottom-right popup. The notification-area icon opens a dashboard that groups sessions by working folder.
 
+## Install as a Codex skill
+
+Download the **Y-Windows** artifact from a successful main-branch [Windows CI run](https://github.com/seaweed8888/y/actions/workflows/windows.yml). The Windows x64 bundle includes the tray app, the hook executable, and the skill.
+
+1. Extract the `y-windows` folder into `%USERPROFILE%\.agents\skills`.
+2. Restart Codex and ask `$y-windows` to connect Y. It can run setup and launch the tray app from the extracted folder.
+3. In Codex, open `/hooks` and trust the Y entries. Restart any Codex sessions that were open during setup.
+
+If you already connected a source checkout, run its `setup.ps1 -Agent Codex -Remove` before connecting the bundle. To disconnect the bundle, ask `$y-windows` to remove its hooks before deleting the folder.
+
 ## Build and run
 
 Install [Rust](https://rustup.rs/) with the MSVC toolchain and the Visual Studio C++ build tools with the Windows SDK. From the repo root in PowerShell:
@@ -12,7 +22,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-The build produces `out\Y.exe` and `out\YHook.exe`. Both run on Windows 11 without a separate runtime installation. Quit Y before rebuilding.
+The build produces `out\Y.exe` and `out\YHook.exe`. Both run on Windows 11 without a separate runtime installation. Quit Y before rebuilding. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package.ps1` after a build to create `out\Y-Windows.zip`.
 
 Setup adds hooks to existing agent configuration folders and backs up any file it changes. Use `-Agent Codex` or `-Agent Claude` with `setup.ps1` to connect just one agent. In Codex, open `/hooks` and trust the Y entries. Restart any agent sessions that were open during setup.
 

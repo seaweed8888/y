@@ -23,3 +23,14 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
         run: .\build.ps1 -Test
+      - name: Package the Windows skill
+        run: |
+          .\package.ps1
+          Expand-Archive -LiteralPath .\out\Y-Windows.zip -DestinationPath .\out\download
+      - name: Upload the Windows skill
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Y-Windows
+          path: out/download/
+          if-no-files-found: error
