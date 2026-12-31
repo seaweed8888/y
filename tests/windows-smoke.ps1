@@ -87,7 +87,9 @@ function Write-Control($window, $id, $value) {
 }
 function Result($process) {
     if (!$process.WaitForExit(6500)) { throw "Hook $($process.Id) did not return." }
-    $process.StandardOutput.ReadToEnd().Trim()
+    $output = $process.StandardOutput.ReadToEnd().Trim()
+    if ($process.ExitCode) { throw "Hook $($process.Id) failed with exit code $($process.ExitCode). $output" }
+    $output
 }
 function Capture($window, $name) {
     if (!$Screenshots) { return }
@@ -102,15 +104,19 @@ function Capture($window, $name) {
     try { $bitmap.Save((Join-Path $Screenshots "$name.png"), [Drawing.Imaging.ImageFormat]::Png) }
     finally { $bitmap.Dispose() }
 }
+$inputEncoding = [Console]::InputEncoding
 try {
+    # The hook reads UTF-8 JSON. The runner's console encoding can prepend a byte order mark.
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
     if ($Screenshots) { [IO.Directory]::CreateDirectory($Screenshots) | Out-Null }
     $dashboard = Wait-For { Window 'Y' } 'the dashboard'
     Capture $dashboard 'empty'
-    [void](Result (Hook codex SessionStart 'codex-session-1122' 'C:\Projects\atlas-api'))
-    [void](Result (Hook claude SessionStart 'claude-session-3344' 'C:\Projects\studio-web'))
     $list = [YSmoke]::GetDlgItem($dashboard, 106)
     $filter = [YSmoke]::GetDlgItem($dashboard, 105)
-    $null = Wait-For { [YSmoke]::SendMessage($list, 0x18B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 2 } 'two sessions'
+    [void](Result (Hook codex SessionStart 'codex-session-1122' 'C:\Projects\atlas-api'))
+    $null = Wait-For { [YSmoke]::SendMessage($list, 0x18B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 1 } 'the Codex session'
+    [void](Result (Hook claude SessionStart 'claude-session-3344' 'C:\Projects\studio-web'))
+    $null = Wait-For { [YSmoke]::SendMessage($list, 0x18B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 2 } 'the Claude session'
     foreach ($choice in @(@(2, 'C:\Projects\studio-web'), @(1, 'C:\Projects\atlas-api'), @(0, 'C:\Projects\atlas-api'))) {
         [void][YSmoke]::SendMessage($filter, 0x14E, [IntPtr]$choice[0], [IntPtr]::Zero)
         [void][YSmoke]::PostMessage($dashboard, 0x111, [IntPtr]((1 -shl 16) -bor 105), $filter)
@@ -188,4 +194,5 @@ try {
     foreach ($client in $clients) { if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }; $client.Dispose() }
     if (!$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }
     $desktop.Dispose()
+    [Console]::InputEncoding = $inputEncoding
 }
