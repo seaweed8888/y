@@ -55,9 +55,10 @@ if ($Scenario -ne 'launch') {
         Set-YAll @('to-all') 'on'
     }
     Assert-Enter
+    Assert-Manual 'the already approved prompt before its redraw'
     Show-Prompt $approval
     Assert-Enter
-    Assert-Manual 'a third approval without a redraw'
+    Assert-Manual 'the redrawn prompt after approval'
 
     Show-Prompt @(
         'Would you like to grant these permissions?'
