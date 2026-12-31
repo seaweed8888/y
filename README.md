@@ -10,7 +10,7 @@ Y wraps interactive terminal programs. The Windows tray handles direct requests 
 | Scoop | `scoop install https://github.com/seaweed8888/y/releases/latest/download/y-windows.json` |
 | WinGet | `winget install --exact --id Seaweed8888.Y` once the package is listed in the community source |
 
-Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v0.3.0`.
+Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.0.1`.
 
 Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
 
@@ -70,7 +70,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 ## Verify changes
 
-Windows CI checks Rust formatting and unit tests, verifies CLI setup, and tests `y codex` and Y all using a simulated Codex session. It checks the Scoop and WinGet packages and a fresh Cargo install. On an interactive Windows desktop, quit Y and run the smoke test after building.
+Windows CI checks Rust formatting and unit tests, CLI setup, the Scoop and WinGet package metadata, and `y codex` and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1

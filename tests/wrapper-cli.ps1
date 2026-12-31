@@ -30,13 +30,15 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
         try {
             $stdout = $process.StandardOutput.ReadToEndAsync()
             $stderr = $process.StandardError.ReadToEndAsync()
-            if (!$process.WaitForExit(30000)) {
-                $process.Kill()
-                throw "$Label timed out. $($stdout.GetAwaiter().GetResult()) $($stderr.GetAwaiter().GetResult())"
+            $timedOut = !$process.WaitForExit(30000)
+            if ($timedOut -and !$process.HasExited) { $process.Kill($true) }
+            if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 2000)) {
+                throw "$Label left its output streams open."
             }
-            $output = $stdout.GetAwaiter().GetResult()
+            $output = $stdout.Result
+            if ($timedOut) { throw "$Label timed out after 30 seconds. $output $($stderr.Result)" }
             if ($process.ExitCode -ne 0 -or !$output.Contains('Y_WRAPPER_TEST_PASSED')) {
-                throw "$Label failed ($($process.ExitCode)). $output $($stderr.GetAwaiter().GetResult())"
+                throw "$Label failed ($($process.ExitCode)). $output $($stderr.Result)"
             }
         } finally {
             $process.Dispose()
@@ -47,7 +49,12 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
     }
 }
 
+$version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
+$releaseUrl = "https://github.com/seaweed8888/y/releases/download/v$version"
 $scoop = Get-Content -Raw -LiteralPath (Join-Path $out 'y-windows.json') | ConvertFrom-Json
+if ($scoop.version -cne $version -or $scoop.architecture.'64bit'.url -cne "$releaseUrl/Y-Windows.zip") {
+    throw 'Scoop manifest must point to the Windows ZIP for the Cargo version.'
+}
 $zip = Join-Path $out 'Y-Windows.zip'
 $portable = Join-Path $test 'scoop'
 Expand-Archive -LiteralPath $zip -DestinationPath $portable
@@ -88,7 +95,15 @@ if ($instructions -cnotmatch '(?m)^name: y-to-all\r?$' -or
 }
 'Packaged y-to-all skill passed.'
 
-$wingetManifest = Get-Content -Raw -LiteralPath (Join-Path $out "winget\$($scoop.version)\Seaweed8888.Y.installer.yaml")
+$wingetManifests = Join-Path $test 'winget-manifests'
+Expand-Archive -LiteralPath (Join-Path $out 'Y-WinGet.zip') -DestinationPath $wingetManifests
+winget validate --manifest $wingetManifests --disable-interactivity
+if ($LASTEXITCODE) { throw 'WinGet manifest validation failed.' }
+$wingetManifest = Get-Content -Raw -LiteralPath (Join-Path $wingetManifests 'Seaweed8888.Y.installer.yaml')
+$wingetUrl = [regex]::Match($wingetManifest, '(?m)^    InstallerUrl: ([^\r\n]+)\r?$')
+if ($wingetUrl.Groups[1].Value -cne "$releaseUrl/Y-Windows-WinGet.zip") {
+    throw 'WinGet manifest must point to the WinGet ZIP for the Cargo version.'
+}
 $wingetAlias = [regex]::Match($wingetManifest, '(?m)^  - RelativeFilePath: ([^\r\n]+)\r?\n    PortableCommandAlias: y\r?$')
 $wingetZip = Join-Path $out 'Y-Windows-WinGet.zip'
 if (!$wingetAlias.Success -or !$wingetManifest.Contains((Get-FileHash -LiteralPath $wingetZip).Hash)) {

@@ -52,9 +52,10 @@ if ($Scenario -ne 'launch') {
         Set-YAll @('$y-to-all') 'on'
     }
     Assert-Approval Y
+    Assert-Manual 'the approved prompt before its redraw'
     Show-Prompt $approval
     Assert-Approval Y
-    Assert-Manual 'a third approval without a redraw'
+    Assert-Manual 'the redrawn prompt after approval'
 
     $command = 1..16 | ForEach-Object { "Write-Output 'Approved test command line $_'" }
     Show-Prompt (@('Working 00', $approval[0], 'Environment: local', 'Reason: Read the report') +
