@@ -8,7 +8,7 @@ use std::{
 };
 
 const SCRIPT: &str = include_str!("../../../setup.ps1");
-const SKILL: &str = include_str!("../../../.agents/skills/y-windows/SKILL.md");
+const SKILL: &str = include_str!("../../../skills/y-windows/SKILL.md");
 
 struct SetupFiles(PathBuf);
 

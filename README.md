@@ -60,7 +60,7 @@ Each entry includes the Y process ID, timestamp in Unix milliseconds, and source
 
 ## Install the skills
 
-Copy the `y-*` folders from `.agents/skills` into your agent's user skills directory. The Windows bundle includes them.
+Copy the `y-*` folders from `skills` into your agent's user skills directory. The Windows bundle includes them.
 
 The Windows tray offers optional Codex and Claude Code hooks through `y setup`. Use `y setup codex --remove` to unregister a previous Codex hook setup.
 
@@ -93,7 +93,7 @@ Run `setup.ps1 -Remove` before moving or deleting the checkout.
 
 ## Direct Y requests (`$y-to-all`)
 
-Outside a wrapped session, Y all is a mode for approval prompts sent directly to Y. Start the tray app with `y start`, then run `y to-all` or `y '$y-to-all'` in PowerShell. Y answers each local Y prompt with **Allow** after one second, just as if you chose **Allow** yourself. The mode works without setting up an agent and lasts until you pause or quit Y. In the Codex CLI, invoke [`$y-to-all`](.agents/skills/y-to-all/SKILL.md) to run the same standalone command.
+Outside a wrapped session, Y all is a mode for approval prompts sent directly to Y. Start the tray app with `y start`, then run `y to-all` or `y '$y-to-all'` in PowerShell. Y answers each local Y prompt with **Allow** after one second, just as if you chose **Allow** yourself. The mode works without setting up an agent and lasts until you pause or quit Y. In the Codex CLI, invoke [`$y-to-all`](skills/y-to-all/SKILL.md) to run the same standalone command.
 
 Use `y request "Publish the local report?"` to send a prompt from a script. It prints `allow`, `deny`, or `defer` when Y returns a decision. The command exits successfully only on `allow`. The caller decides whether to proceed and applies its own permission policy.
 

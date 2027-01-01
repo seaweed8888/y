@@ -15,7 +15,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-const SKILLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.agents/skills");
+const SKILLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/skills");
 const WAIT: Duration = Duration::from_secs(45);
 
 struct Codex {

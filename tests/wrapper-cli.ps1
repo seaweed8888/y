@@ -212,7 +212,7 @@ if ($Installer -eq 'ZIP') {
         throw 'ZIP removal left the bundle on the user PATH.'
     }
 
-    foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $root '.agents\skills') -Directory) {
+    foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $root 'skills') -Directory) {
         $packaged = Join-Path $portable "$($skill.Name)\SKILL.md"
         if ((Get-FileHash -LiteralPath $packaged).Hash -ne (Get-FileHash -LiteralPath (Join-Path $skill.FullName 'SKILL.md')).Hash) {
             throw "The ZIP does not contain the current $($skill.Name) skill."

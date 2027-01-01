@@ -15,13 +15,15 @@ if (Test-Path -LiteralPath $cargo -PathType Leaf) {
 }
 $env:CARGO_TARGET_DIR = Join-Path $out 'rust-target'
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
+# Link the C runtime statically so Y runs without the Visual C++ redistributable.
+$static = "target.'cfg(windows)'.rustflags=['-C','target-feature=+crt-static']"
 Push-Location -LiteralPath $PSScriptRoot
 try {
     if ($Test) {
-        & $cargo test --locked --manifest-path $manifest
+        & $cargo --config $static test --locked --manifest-path $manifest
         if ($LASTEXITCODE) { throw 'Rust tests failed.' }
     }
-    & $cargo build --release --locked --manifest-path $manifest
+    & $cargo --config $static build --release --locked --manifest-path $manifest
     if ($LASTEXITCODE) { throw 'Rust release build failed.' }
 } finally {
     Pop-Location
