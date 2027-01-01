@@ -1,10 +1,15 @@
 /out/
 /target/
 /graphify-out/
-/.impeccable/review/
 AGENTS.md
 agents.md
 /PRODUCT.md
 /DESIGN.md
 /FUNCTIONALITY.md
-/.impeccable/surfaces/
+
+# Dot files are local, except for the skills, build settings, and CI.
+.*
+!/.gitignore
+!/.agents/
+!/.cargo/
+!/.github/

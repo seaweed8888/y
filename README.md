@@ -29,6 +29,24 @@ y codex
 
 `y codex` starts with Y all enabled and passes `--no-daemon` to Codex so its server runs within the wrapped session. Use a Codex version that supports `--no-daemon`. In the wrapped terminal, submit `$y-to-all off` to return to manual approvals or `$y-to-all` to enable automatic approvals again. Either works on its own or alongside prompt text. Submit one Y permission command per prompt. Codex arguments follow `codex`, as in `y codex resume`. Codex app sessions use the app's approval controls.
 
+### Change the Codex permission level
+
+Submit one of these in the wrapped terminal from an empty prompt. Y passes it to Codex's own `/permissions` command, which must accept a profile name as it does in Codex 0.180.0.
+
+| Command | Codex level |
+| --- | --- |
+| `$y-ask-for-approval` | Ask for approval |
+| `$y-approve-for-me` | Approve for me |
+| `$y-full-access` | Full Access, after you confirm Codex's warning |
+| `$y-read-only` | Read Only |
+| `$y-perms` | Outputs the current level and nothing else |
+
+Answer an open approval before you change the level. The level lasts for the session. Codex refuses a level that your organization disables and says so. Only the terminal accepts the level commands, so an agent cannot use Y to raise its own access. `$y-perms` is a skill, so install the skills first. It reports the level in effect for the turn that runs it.
+
+Levels and Y all are separate. With Y all on, Y still answers the approval prompts that Ask for approval and Read Only produce. Submit `$y-to-all off` to answer them yourself.
+
+### Approvals
+
 Y accepts the highlighted one-time option in recognized Codex command, terminal input, network, permission grant, file-edit, and MCP menus, including when the reason says that human approval is required. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and project questions stay manual.
 
 To diagnose an approval, enable the optional JSON Lines log and use the usual launcher.
@@ -42,7 +60,7 @@ Each entry includes the Y process ID, timestamp in Unix milliseconds, and source
 
 ## Install the skills
 
-Copy `y-to-all` and `y-windows` from `.agents/skills` into your agent's user skills directory. The Windows bundle includes both skill folders.
+Copy the `y-*` folders from `.agents/skills` into your agent's user skills directory. The Windows bundle includes them.
 
 The Windows tray offers optional Codex and Claude Code hooks through `y setup`. Use `y setup codex --remove` to unregister a previous Codex hook setup.
 
@@ -82,6 +100,8 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 ## Verify changes
 
 Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Before a tagged release can publish, every install channel must resolve the candidate version on PATH, launch with plain `y codex`, answer a one-time approval automatically, and log its source. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
+
+The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command to the real Codex terminal app with a local stand-in for the model. With Codex on PATH, run the same check with `cargo test --test skill_commands -- --include-ignored`.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
