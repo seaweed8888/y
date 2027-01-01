@@ -283,23 +283,53 @@ fn recognizes_unmodified_windows_approval_keys() {
     assert_eq!(win32_key(b"\x1b[89;21;121;1;0;1_"), Some(&b"y"[..]));
     assert!(win32_key(b"\x1b[13;28;13;0;288;1_").is_none());
     assert!(win32_key(b"\x1b[13;28;13;1;8;1_").is_none());
+    assert_eq!(
+        win32_key(b"\x1b[13;28;13;1;0;1_\x1b[13;28;0;0;0;1_"),
+        Some(&b"\r"[..])
+    );
+    assert!(win32_key(b"\x1b[13;28;13;1;0;1_\x1b[13;28;13;1;0;1_").is_none());
+    assert!(win32_key(b"\x1b[13;28;13;1;0;1_\x1b[89;21;0;0;0;1_").is_none());
 }
 
 fn win32_key(bytes: &[u8]) -> Option<&'static [u8]> {
-    let fields = bytes.strip_prefix(b"\x1b[")?.strip_suffix(b"_")?;
-    let fields: Vec<_> = fields.split(|&byte| byte == b';').collect();
-    let [key, _, character, b"1", modifiers, _] = fields.as_slice() else {
+    let mut events = bytes.split_inclusive(|&byte| byte == b'_');
+    let [key, scan, character, b"1", modifiers, _] = win32_key_fields(events.next()?)? else {
         return None;
     };
+    // ConPTY can deliver the Enter press and release in the same read.
+    if let Some(release) = events.next() {
+        let [released_key, released_scan, _, b"0", _, _] = win32_key_fields(release)? else {
+            return None;
+        };
+        if (released_key, released_scan) != (key, scan) || events.next().is_some() {
+            return None;
+        }
+    }
     let flags = std::str::from_utf8(modifiers).ok()?.parse::<u32>().ok()?;
     if flags & 0x1f != 0 {
         return None;
     }
-    match (*key, *character) {
+    match (key, character) {
         (b"13", b"0" | b"13") => Some(&b"\r"[..]),
         (b"89", b"121") => Some(b"y"),
         _ => None,
     }
+}
+
+fn win32_key_fields(bytes: &[u8]) -> Option<[&[u8]; 6]> {
+    let mut fields = bytes
+        .strip_prefix(b"\x1b[")?
+        .strip_suffix(b"_")?
+        .split(|&byte| byte == b';');
+    let fields_array = [
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    ];
+    fields.next().is_none().then_some(fields_array)
 }
 
 #[cfg(test)]

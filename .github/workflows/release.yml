@@ -7,14 +7,30 @@ on:
 permissions:
   contents: write
 
+concurrency: windows-release
+
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Get previous release for upgrade checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previousTag = gh release view --json tagName --jq .tagName
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the current published release.' }
+          $previousVersion = [version]($previousTag.Substring(1))
+          $candidateVersion = [version]($env:GITHUB_REF_NAME.Substring(1))
+          if ($candidateVersion -le $previousVersion) {
+              throw "Refusing to publish $candidateVersion over $previousVersion."
+          }
+          gh release download $previousTag --dir out/previous-release --pattern Y-Windows.zip --pattern y-windows.json --pattern Y-WinGet.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the current release.' }
+          "Y_UPGRADE_FROM=$previousVersion" >> $env:GITHUB_ENV
       - name: Install Rust
         run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - name: Build and test release
@@ -26,19 +42,19 @@ jobs:
       - name: Generate packages and repository manifests
         id: packages
         run: .\release-packages.ps1 -Version ($env:GITHUB_REF_NAME.Substring(1))
-      - name: Verify Cargo Git install
+      - name: Verify Cargo Git upgrade on existing PATH
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
-        run: .\tests\wrapper-cli.ps1 -Installer Cargo
-      - name: Verify Scoop install
+        run: .\tests\wrapper-cli.ps1 -Installer Cargo -UpgradeFrom $env:Y_UPGRADE_FROM
+      - name: Verify Scoop upgrade on existing PATH
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
-        run: .\tests\wrapper-cli.ps1 -Installer Scoop
-      - name: Verify WinGet install
+        run: .\tests\wrapper-cli.ps1 -Installer Scoop -UpgradeFrom $env:Y_UPGRADE_FROM
+      - name: Verify WinGet upgrade on existing PATH
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
-        run: .\tests\wrapper-cli.ps1 -Installer WinGet
-      - name: Verify ZIP install
-        run: .\tests\wrapper-cli.ps1 -Installer ZIP
+        run: .\tests\wrapper-cli.ps1 -Installer WinGet -UpgradeFrom $env:Y_UPGRADE_FROM
+      - name: Verify ZIP upgrade on existing PATH
+        run: .\tests\wrapper-cli.ps1 -Installer ZIP -UpgradeFrom $env:Y_UPGRADE_FROM
       - name: Verify Windows tray and approval routing
         shell: powershell
         run: .\tests\windows-smoke.ps1

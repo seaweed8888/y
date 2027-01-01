@@ -2,13 +2,18 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Build', 'Cargo', 'Scoop', 'WinGet', 'ZIP')]
     [string]$Installer,
-    [string]$Cli
+    [string]$Cli,
+    [version]$UpgradeFrom
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $version = (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern '^version = "([^"]+)"$').Matches[0].Groups[1].Value
 $out = Join-Path $root 'out'
+$previousRelease = Join-Path $out 'previous-release'
+if ($UpgradeFrom -and $UpgradeFrom -ge [version]$version) {
+    throw "Upgrade baseline $UpgradeFrom must be older than $version."
+}
 $test = Join-Path $out ('wrapper-cli-test-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($test) | Out-Null
 [IO.File]::WriteAllLines((Join-Path $test 'codex.cmd'), @(
@@ -82,7 +87,40 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
     }
 }
 
-function Test-PackageManagerWrapper([string]$Label, [string]$Cli) {
+function Get-RegisteredPath {
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    "$machinePath;$userPath"
+}
+
+function Get-UpgradePath([string]$Cli, [string]$Path) {
+    $priorPath = $env:Path
+    try {
+        $env:Path = $Path
+        $resolved = (Get-Command y -CommandType Application | Select-Object -First 1).Source
+        if ($resolved -ne (Resolve-Path -LiteralPath $Cli).Path) {
+            throw "Before upgrading, PATH resolved '$resolved' instead of '$Cli'."
+        }
+        $reported = & y --version
+        if ($LASTEXITCODE -ne 0 -or $reported -cne "y $UpgradeFrom") {
+            throw "Before upgrading, expected y $UpgradeFrom but resolved '$reported' at '$resolved'."
+        }
+        $Path
+    } finally {
+        $env:Path = $priorPath
+    }
+}
+
+function Get-WinGetCli {
+    $cli = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\y.exe'
+    if (Test-Path -LiteralPath $cli -PathType Leaf) { return $cli }
+
+    # WinGet can register the nested executable directory on PATH without creating links.
+    $registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Seaweed8888.Y__DefaultSource'
+    Join-Path $registration.InstallLocation 'y-windows\out\y.exe'
+}
+
+function Test-PackageManagerWrapper([string]$Label, [string]$Cli, [string]$UpgradePath) {
     $bin = Split-Path -Parent $Cli
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (($userPath -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains $bin) {
@@ -91,7 +129,12 @@ function Test-PackageManagerWrapper([string]$Label, [string]$Cli) {
     if (!(Test-Path -LiteralPath (Join-Path $bin 'y-desktop.exe') -PathType Leaf)) {
         throw "$Label did not install the y-desktop alias."
     }
-    Test-YWrapper "$Label y codex" $Cli
+    if ($UpgradePath) {
+        Test-YWrapper "$Label y codex on the existing PATH" $Cli -Path $UpgradePath
+        Test-YWrapper "$Label y codex in a fresh shell" $Cli -Path (Get-RegisteredPath)
+    } else {
+        Test-YWrapper "$Label y codex" $Cli
+    }
 }
 
 function Test-ApprovalScenarios([string]$Label, [string]$Cli) {
@@ -121,9 +164,19 @@ if ($Installer -eq 'Cargo') {
         ([uri]$root).AbsoluteUri
     }
     $cargo = Join-Path $test 'cargo'
-    cargo install --locked --git $gitUrl --rev $revision --root $cargo --target-dir (Join-Path $out 'rust-target')
-    if ($LASTEXITCODE) { throw 'Cargo Git install failed.' }
     $cargoCli = Join-Path $cargo 'bin\y.exe'
+    $targetDir = Join-Path $out 'rust-target'
+    if ($UpgradeFrom) {
+        cargo install --locked --git $gitUrl --tag "v$UpgradeFrom" --root $cargo --target-dir $targetDir
+        if ($LASTEXITCODE) { throw 'Cargo install of the previous release failed.' }
+        $cargoPath = Get-UpgradePath $cargoCli "$(Split-Path -Parent $cargoCli);$env:Path"
+    }
+    $sourceRevision = if ($UpgradeFrom) { @() } else { @('--rev', $revision) }
+    cargo install --locked --git $gitUrl @sourceRevision --root $cargo --target-dir $targetDir
+    if ($LASTEXITCODE) { throw 'Cargo Git install failed.' }
+    if ($UpgradeFrom) {
+        Test-YWrapper 'Cargo upgrade y codex on the existing PATH' $cargoCli -Path $cargoPath
+    }
     if (!(Test-Path -LiteralPath (Join-Path $cargo 'bin\y-desktop.exe') -PathType Leaf)) {
         throw 'Cargo did not install y-desktop.'
     }
@@ -134,19 +187,24 @@ if ($Installer -eq 'Cargo') {
 $zip = Join-Path $out 'Y-Windows.zip'
 if ($Installer -eq 'ZIP') {
     $portable = Join-Path $test 'zip'
-    Expand-Archive -LiteralPath $zip -DestinationPath $portable
+    $initialZip = if ($UpgradeFrom) { Join-Path $previousRelease 'Y-Windows.zip' } else { $zip }
+    Expand-Archive -LiteralPath $initialZip -DestinationPath $portable
     $portableSetup = Join-Path $portable 'y-windows\setup.ps1'
     $portableCli = Join-Path $portable 'y-windows\out\y.exe'
     $portableBin = Split-Path -Parent $portableCli
     try {
         & $portableSetup -Cli
+        if ($UpgradeFrom) {
+            $portablePath = Get-UpgradePath $portableCli (Get-RegisteredPath)
+            Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
+            Test-YWrapper 'ZIP upgrade y codex on the existing PATH' $portableCli -Path $portablePath
+        }
         & $portableSetup -Cli
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         if (@($userPath -split ';' | Where-Object { $_ -eq $portableBin }).Count -ne 1) {
             throw 'ZIP setup must save one copy of the bundle path in the user PATH.'
         }
-        $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-        Test-YWrapper 'ZIP install y codex in a fresh shell' $portableCli -Path "$machinePath;$userPath"
+        Test-YWrapper 'ZIP install y codex in a fresh shell' $portableCli -Path (Get-RegisteredPath)
     } finally {
         & $portableSetup -Cli -Remove
     }
@@ -198,16 +256,48 @@ try {
         }
         Copy-Item -LiteralPath $zip -Destination $downloads
         $scoop.architecture.'64bit'.url = "$downloadUrl/Y-Windows.zip"
-        [IO.File]::WriteAllText((Join-Path $downloads 'y-windows.json'), ($scoop | ConvertTo-Json -Depth 10))
+        $scoopManifest = Join-Path $downloads 'y-windows.json'
+        $initialManifest = $scoop
+        if ($UpgradeFrom) {
+            $initialManifest = Get-Content -Raw -LiteralPath (Join-Path $previousRelease 'y-windows.json') | ConvertFrom-Json
+            Copy-Item -LiteralPath (Join-Path $previousRelease 'Y-Windows.zip') -Destination (Join-Path $downloads 'Y-Windows-previous.zip')
+            $initialManifest.architecture.'64bit'.url = "$downloadUrl/Y-Windows-previous.zip"
+        }
+        [IO.File]::WriteAllText($scoopManifest, ($initialManifest | ConvertTo-Json -Depth 10))
 
         $bootstrap = Join-Path $test 'scoop-install.ps1'
         Invoke-WebRequest -Uri 'https://get.scoop.sh' -OutFile $bootstrap -MaximumRetryCount 2 -RetryIntervalSec 2
         $scoopRoot = Join-Path $test 'scoop'
-        pwsh -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ScoopDir $scoopRoot -RunAsAdmin
-        if ($LASTEXITCODE) { throw 'Scoop bootstrap failed.' }
-        & (Join-Path $scoopRoot 'shims\scoop.ps1') install --no-update-scoop "$downloadUrl/y-windows.json"
-        if ($LASTEXITCODE) { throw 'Scoop install failed.' }
-        Test-PackageManagerWrapper 'Scoop install' (Join-Path $scoopRoot 'shims\y.exe')
+        $scoopShims = Join-Path $scoopRoot 'shims'
+        $priorScoop = $env:SCOOP
+        $priorConfigHome = $env:XDG_CONFIG_HOME
+        $priorPath = $env:Path
+        try {
+            $env:SCOOP = $scoopRoot
+            $env:XDG_CONFIG_HOME = Join-Path $test 'config'
+            pwsh -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ScoopDir $scoopRoot -RunAsAdmin
+            if ($LASTEXITCODE) { throw 'Scoop bootstrap failed.' }
+            & (Join-Path $scoopShims 'scoop.ps1') install --no-update-scoop "$downloadUrl/y-windows.json"
+            if ($LASTEXITCODE) { throw 'Scoop install failed.' }
+            $scoopCli = Join-Path $scoopShims 'y.exe'
+            $scoopPath = $null
+            if ($UpgradeFrom) {
+                $scoopPath = Get-UpgradePath $scoopCli (Get-RegisteredPath)
+                [IO.File]::WriteAllText($scoopManifest, ($scoop | ConvertTo-Json -Depth 10))
+                & (Join-Path $scoopShims 'scoop.ps1') update y-windows
+                if ($LASTEXITCODE) { throw 'Scoop upgrade failed.' }
+            }
+            Test-PackageManagerWrapper 'Scoop install' $scoopCli $scoopPath
+        } finally {
+            $env:SCOOP = $priorScoop
+            $env:XDG_CONFIG_HOME = $priorConfigHome
+            $env:Path = $priorPath
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $restoredPath = ($userPath -split ';' | Where-Object { $_.TrimEnd('\') -ne $scoopShims }) -join ';'
+            if ($restoredPath -cne $userPath) {
+                [Environment]::SetEnvironmentVariable('Path', $restoredPath, 'User')
+            }
+        }
         return
     }
 
@@ -232,15 +322,19 @@ try {
         if ($LASTEXITCODE) { throw 'Could not enable WinGet local manifests.' }
     }
     try {
-        winget install --manifest $wingetManifests --accept-package-agreements --accept-source-agreements --disable-interactivity
-        if ($LASTEXITCODE) { throw 'WinGet install failed.' }
-        $cli = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\y.exe'
-        if (!(Test-Path -LiteralPath $cli -PathType Leaf)) {
-            # WinGet can register the nested executable directory on PATH without creating links.
-            $registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Seaweed8888.Y__DefaultSource'
-            $cli = Join-Path $registration.InstallLocation 'y-windows\out\y.exe'
+        $wingetPath = $null
+        $wingetCommand = 'install'
+        if ($UpgradeFrom) {
+            $previousManifests = Join-Path $test 'winget-previous'
+            Expand-Archive -LiteralPath (Join-Path $previousRelease 'Y-WinGet.zip') -DestinationPath $previousManifests
+            winget install --manifest $previousManifests --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if ($LASTEXITCODE) { throw 'WinGet install of the previous release failed.' }
+            $wingetPath = Get-UpgradePath (Get-WinGetCli) (Get-RegisteredPath)
+            $wingetCommand = 'upgrade'
         }
-        Test-PackageManagerWrapper 'WinGet install' $cli
+        winget $wingetCommand --manifest $wingetManifests --accept-package-agreements --accept-source-agreements --disable-interactivity
+        if ($LASTEXITCODE) { throw "WinGet $wingetCommand failed." }
+        Test-PackageManagerWrapper "WinGet $wingetCommand" (Get-WinGetCli) $wingetPath
     } finally {
         if ($enableLocalManifests) {
             winget settings --disable LocalManifestFiles

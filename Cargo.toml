@@ -1,6 +1,6 @@
 [package]
 name = "y"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 description = "A standalone terminal wrapper and Windows tray app for approvals"
 repository = "https://github.com/seaweed8888/y"
