@@ -1,6 +1,6 @@
 # Y
 
-Y wraps interactive terminal programs. The Windows tray handles direct requests and offers optional legacy agent integration. See [FUNCTIONALITY.md](FUNCTIONALITY.md) for commands, approval behavior, and verification.
+Y wraps interactive terminal programs. The Windows tray handles direct requests and offers optional legacy agent integration.
 
 ## Install from the CLI
 
@@ -87,7 +87,7 @@ Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It insta
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
 ```
 
-The smoke test uses synthetic direct and agent requests to exercise Y all, workspace filtering, Repeat Y, the popup, and replies. See [PRODUCT.md](PRODUCT.md) for product scope and [DESIGN.md](DESIGN.md) for UI conventions.
+The smoke test uses synthetic direct and agent requests to exercise Y all, workspace filtering, Repeat Y, the popup, and replies.
 
 ## License
 
