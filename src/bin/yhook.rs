@@ -6,13 +6,23 @@ mod pty;
 fn main() -> ExitCode {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
+        Some("--version") if args.len() == 1 => {
+            println!("y {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         Some("run") => pty::run_cli(&args[1..]),
         Some("codex") if !legacy_codex_hook(&args) => {
-            let armed = args.get(1).is_some_and(|arg| arg == "--to-all");
-            if armed {
+            if args.get(1).is_some_and(|arg| arg == "--to-all") {
                 args.remove(1);
             }
-            pty::launch(&args, None, armed)
+            if !args[1..]
+                .iter()
+                .take_while(|arg| *arg != "--")
+                .any(|arg| arg == "--no-daemon")
+            {
+                args.insert(1, "--no-daemon".into());
+            }
+            pty::launch(&args, None, true)
         }
         Some("to-all" | "$y-to-all") => {
             let armed = match &args[1..] {
@@ -125,7 +135,7 @@ fn native(args: &[OsString]) -> ExitCode {
         })
     } else {
         eprintln!(
-            "Usage: y codex [--to-all], y run -- <program>, y to-all [off], y start [--tray], y ask \"Question\", y request \"Description\", or y setup <codex|claude> [--remove]"
+            "Usage: y codex [args...], y run -- <program>, y to-all [off], y start [--tray], y ask \"Question\", y request \"Description\", or y setup <codex|claude> [--remove]"
         );
         return ExitCode::from(2);
     };
@@ -192,7 +202,7 @@ fn enable_y_all() -> std::process::ExitCode {
 #[cfg(not(windows))]
 fn native(_: &[OsString]) -> ExitCode {
     eprintln!(
-        "Usage: y codex [--to-all], y run -- <program> [args...] or y to-all [off] from inside a Y PTY"
+        "Usage: y codex [args...], y run -- <program> [args...] or y to-all [off] from inside a Y PTY"
     );
     ExitCode::from(2)
 }

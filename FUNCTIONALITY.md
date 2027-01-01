@@ -6,8 +6,8 @@ Y runs terminal programs in a pseudoterminal (PTY). On Windows, it also provides
 
 | Command | Behavior |
 | --- | --- |
-| `y codex [<args>...]` | Starts Codex with its usual approval flow. Y uses the current working directory and forwards arguments such as `resume` and `--version`. |
-| `y codex --to-all [<args>...]` | Starts with Y all on. `--to-all` goes immediately after `codex`. |
+| `y codex [<args>...]` | Starts with Y all on and passes `--no-daemon` so Codex runs its server inside the wrapped session. Y uses the current working directory and forwards arguments such as `resume` and `--version`. |
+| `y codex --to-all [<args>...]` | Explicit spelling of the same startup behavior. `--to-all` goes immediately after `codex`. |
 | `y run -- <program> [<args>...]` | Wraps another terminal program. The child sees a PTY, receives terminal input, and writes terminal output through Y. |
 | `y run --yes-prompt "Continue? [y/N]" -- <program> [<args>...]` | Registers one final visible line for Y all. The text must end in `[y/N]` or `[Y/n]`. Once armed, Y sends `y` followed by Enter when that line matches. |
 | `y to-all [off]` | Sets Y all for the wrapper identified by the current environment. The command reports success after that wrapper acknowledges the change. |
@@ -31,15 +31,19 @@ Y forwards screen redraws, tracks terminal size, and returns the child's exit co
 | Grant permissions | Selects **Yes, grant these permissions for this turn**. |
 | Confirm a recognized one-field MCP tool or request | Submits the highlighted **Allow** choice. |
 | Registered `--yes-prompt` line | Answers only the registered line. |
-| Persistent approvals, human-required checkpoints, project questions, or unknown layouts | Leaves the choice to the user. |
+| Persistent approvals, project questions, or unknown layouts | Leaves the choice to the user. |
 
 Y reads the rendered screen. The prompt needs to be visible, with the supported choice highlighted. A status update elsewhere on the screen does not make an unchanged approval eligible again. Manual input takes precedence while the current approval stays on screen. The agent still controls the permission and sandbox settings. When redirected input closes during a plain `y run`, Y sends the platform's terminal EOF keys. On Windows the console commits a partial final line before EOF. Full-screen programs can handle those keys differently. Wrapped Codex and registered line prompts keep the PTY open for approval input.
+
+### Approval-source log
+
+Set `Y_APPROVAL_LOG` to a writable file path before starting `y codex`. Y appends an `approval_submitted` JSON record with `pid`, `unix_ms`, and `source`. The source is `automatic` when Y sends the reply and `manual` when it forwards Enter or `y` on a recognized menu with the one-time option selected. The log omits commands and records submission at the PTY boundary. A missing entry means the source is unknown.
 
 ## Windows tray and hooks
 
 | Feature | Behavior |
 | --- | --- |
-| `y start` and `y start --tray` | Start Y with the dashboard open or hidden. From a checkout use `out\Y.exe` directly. |
+| `y start` and `y start --tray` | Start Y with the dashboard open or hidden. A repeated tray-only launch leaves the existing dashboard alone. From a checkout use `out\Y.exe` directly. |
 | **Workspaces** | Open the dashboard from the notification-area icon or the popup. Pick a folder to filter sessions and select a session to see its current activity and request. With no sessions selected, the dashboard can copy the suggested hook setup command. |
 | **Permission popup** | Shows the origin, workspace, and request without taking focus. Choose **Allow**, **Deny**, or **Hand back**. The dashboard also offers these actions for the selected request. |
 | **Completion replies** | Reply from the popup or dashboard to continue the originating agent session. Use **Dismiss** to close a completion request. Claude Code 2.1.163 or later supports replies. |
@@ -66,7 +70,7 @@ Hooks and the desktop app use local Windows IPC within the same user account and
 | Check | Coverage |
 | --- | --- |
 | `cargo fmt --all -- --check` and `cargo test --locked` | Formatting, prompt parsing, inline directives, terminal output handling, hook protocol, and session state. |
-| `tests\wrapper-cli.ps1 -Installer Build` | Local Windows ConPTY launch, default and startup Y all, in-session control, approval menu types, redraws, human checkpoints, exact line matching, redirected input EOF, and child exit status. Use `-Cli` for a separate build path. |
-| `tests\wrapper-cli.ps1 -Installer Cargo`, `Scoop`, `WinGet`, or `ZIP` | Package-specific installation and wrapper launch. |
+| `tests\wrapper-cli.ps1 -Installer Build` | Local Windows ConPTY launch, startup Y all, in-session control, approval menu types and reasons, redraws, exact line matching, redirected input EOF, and child exit status. Use `-Cli` for a separate build path. |
+| `tests\wrapper-cli.ps1 -Installer Cargo`, `Scoop`, `WinGet`, or `ZIP` | Candidate version on PATH, plain `y codex` launch, and a one-time approval with an `automatic` log entry. |
 | `tests\setup-cli.ps1` | Managed hook setup and removal with isolated agent settings. |
-| `tests\windows-smoke.ps1` | Tray and popup behavior on an interactive Windows desktop, including decisions, replies, filtering, Repeat Y, and pause. |
+| `tests\windows-smoke.ps1` | Tray and popup behavior on an interactive Windows desktop, including CLI and dashboard Y all, decisions, replies, filtering, Repeat Y, and pause. |

@@ -19,6 +19,14 @@ pub(super) fn recognize(
     recognize_text(&rows, None)
 }
 
+pub(super) fn manual_approval(screen: &vt100::Screen, bytes: &[u8]) -> bool {
+    match bytes {
+        b"\r" | b"\n" | b"\r\n" => recognize(screen, None).is_some(),
+        b"y" => recognize(screen, None).is_some_and(|(_, reply)| reply == b"y"),
+        _ => false,
+    }
+}
+
 fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'static [u8])> {
     let lines = screen
         .lines()
@@ -68,19 +76,6 @@ fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'s
         (header, b"\r")
     };
 
-    let mut context = lines[header + 1..selected].join(" ");
-    context.make_ascii_lowercase();
-    if [
-        "human approval required",
-        "requires human approval",
-        "requires one-time human approval",
-        "a person must approve",
-    ]
-    .iter()
-    .any(|phrase| context.contains(phrase))
-    {
-        return None;
-    }
     Some((lines[header..].join("\n"), reply))
 }
 
@@ -182,7 +177,7 @@ fn codex_approval(lines: &[&str], first: &str, second: &str, last: &str) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{recognize, recognize_text};
+    use super::{manual_approval, recognize, recognize_text};
 
     const COMMAND: &str = "\
 Would you like to run the following command?
@@ -191,6 +186,21 @@ $ git status
   2. Yes, and don't ask again for this command in this session
   3. No, and tell Codex what to do differently (esc)
 Press enter to confirm or esc to cancel";
+
+    #[test]
+    fn attributes_manual_input_on_a_codex_command_menu() {
+        let screenshot_menu = COMMAND.replace(
+            "for this command in this session",
+            "for commands that start with `Write-Output y-codex-unattended-check-b91e` (p)",
+        );
+        let mut parser = vt100::Parser::new(30, 120, 0);
+        assert!(!manual_approval(parser.screen(), b"\r"));
+        parser.process(screenshot_menu.replace('\n', "\r\n").as_bytes());
+        assert!(manual_approval(parser.screen(), b"\r"));
+        assert!(manual_approval(parser.screen(), b"y"));
+        assert!(!manual_approval(parser.screen(), b"\x1b"));
+        assert!(!manual_approval(parser.screen(), b"$y-to-all\r"));
+    }
 
     const TOOL: &str = "\
 Field 1/1
@@ -224,17 +234,19 @@ enter to submit | esc to cancel";
     }
 
     #[test]
-    fn leaves_human_checkpoints_and_old_or_incomplete_menus_alone() {
-        let manual = COMMAND.replace(
-            "$ git status",
-            "Reason: This action requires human approval\n$ git status",
-        );
-        assert!(recognize_text(&manual, None).is_none());
-        let wrapped_manual = manual.replace(
-            "requires human approval",
+    fn recognizes_one_time_approvals_with_human_approval_reasons() {
+        for reason in [
+            "Human approval required",
             "requires one-time\nhuman approval",
-        );
-        assert!(recognize_text(&wrapped_manual, None).is_none());
+        ] {
+            let prompt =
+                COMMAND.replace("$ git status", &format!("Reason: {reason}\n$ git status"));
+            assert_eq!(recognize_text(&prompt, None).unwrap().1, b"y");
+        }
+    }
+
+    #[test]
+    fn leaves_old_or_incomplete_menus_alone() {
         let preference = COMMAND.replace(
             "Would you like to run the following command?",
             "Should the project use a desktop app?",

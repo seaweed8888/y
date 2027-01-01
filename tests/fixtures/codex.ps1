@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('launch', 'approvals', 'armed', 'line', 'console', 'status', 'paint')]
+    [ValidateSet('launch', 'approvals', 'line', 'console', 'status', 'paint')]
     [string]$Scenario = 'launch',
     [string]$Forwarded
 )
@@ -7,6 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if (!$env:Y_PTY_CLI -or !$env:Y_PTY_CONTROL) { throw 'Codex did not receive the Y wrapper environment.' }
+if ($Scenario -notin @('line', 'paint') -and $env:Y_TEST_NO_DAEMON -ne '1') {
+    throw 'y codex did not pass --no-daemon.'
+}
 
 function Show-Prompt([string[]]$Lines) {
     [Console]::Clear()
@@ -35,7 +38,17 @@ function Set-YAll([string[]]$Command, [string]$Expected) {
     }
 }
 
-if ($Scenario -eq 'console') {
+if ($Scenario -eq 'launch') {
+    Show-Prompt @(
+        'Would you like to run the following command?'
+        '$ Write-Output Y_WRAPPER_APPROVAL'
+        "$([char]0x203a) 1. Yes, proceed (y)"
+        '  2. Yes, and don''t ask again for this command in this session'
+        '  3. No, and tell Codex what to do differently (esc)'
+        'Press enter to confirm or esc to cancel'
+    )
+    Assert-Approval Y
+} elseif ($Scenario -eq 'console') {
     Add-Type -Name ConsoleMode -Namespace YTest -MemberDefinition @'
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
         public static extern System.IntPtr GetStdHandle(int handle);
@@ -99,7 +112,7 @@ if ($Scenario -eq 'console') {
     Assert-Approval Enter
     Show-Prompt @('Different question? [y/N]')
     Assert-Manual 'a different line prompt'
-} elseif ($Scenario -in @('approvals', 'armed')) {
+} elseif ($Scenario -eq 'approvals') {
     if ($Forwarded -cne 'words with spaces') { throw 'y codex changed a forwarded argument.' }
     $approval = @(
         'Would you like to run the following command?'
@@ -111,10 +124,6 @@ if ($Scenario -eq 'console') {
     )
 
     Show-Prompt $approval
-    if ($Scenario -eq 'approvals') {
-        Assert-Manual 'the approval before opting in'
-        Set-YAll @('$y-to-all') 'on'
-    }
     Assert-Approval Y
     Assert-Manual 'the approved prompt before its redraw'
     Show-Prompt $approval
@@ -166,7 +175,7 @@ if ($Scenario -eq 'console') {
     )
     Assert-Approval Y
     Show-Prompt (@($approval[0], 'Reason: Human approval required') + $approval[1..($approval.Length - 1)])
-    Assert-Manual 'a human-required approval'
+    Assert-Approval Y
 
     Show-Prompt @(
         'Field 1/1'

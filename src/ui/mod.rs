@@ -72,14 +72,16 @@ struct App {
 }
 
 pub fn run() -> std::io::Result<()> {
+    let tray_only = env::args_os().any(|arg| arg == "--tray");
     let Some(instance) = pipe::single_instance()? else {
-        let _ = pipe::exchange(&Packet {
-            event: "Open".into(),
-            ..Packet::default()
-        });
+        if !tray_only {
+            let _ = pipe::exchange(&Packet {
+                event: "Open".into(),
+                ..Packet::default()
+            });
+        }
         return Ok(());
     };
-    let tray_only = env::args_os().any(|arg| arg == "--tray");
     let (sender, wire) = mpsc::channel();
     unsafe {
         theme::reload();
@@ -630,9 +632,6 @@ impl App {
             self.request_rows.len() > 1,
             reply,
         );
-        if session.is_some_and(|session| session.agent == "local") {
-            view.show(D_REPEAT, false);
-        }
     }
 
     unsafe fn render_popup(&mut self) {

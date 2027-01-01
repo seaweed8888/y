@@ -16,6 +16,7 @@ public static class YSmoke {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -111,6 +112,16 @@ try {
     if ($Screenshots) { [IO.Directory]::CreateDirectory($Screenshots) | Out-Null }
     $dashboard = Wait-For { Window 'Y' } 'the dashboard'
     Capture $dashboard 'empty'
+    [void][YSmoke]::ShowWindow($dashboard, 6)
+    $trayLaunch = Start-Process -FilePath (Resolve-Path -LiteralPath $DesktopExe) -ArgumentList '--tray' -WindowStyle Hidden -PassThru
+    try {
+        if (!$trayLaunch.WaitForExit(6500) -or $trayLaunch.ExitCode) { throw 'Repeated tray launch failed.' }
+        if (![YSmoke]::IsIconic($dashboard)) { throw 'Repeated tray launch opened the dashboard.' }
+    } finally {
+        if (!$trayLaunch.HasExited) { $trayLaunch.Kill() }
+        $trayLaunch.Dispose()
+    }
+    [void][YSmoke]::ShowWindow($dashboard, 9)
     $list = [YSmoke]::GetDlgItem($dashboard, 106)
     $filter = [YSmoke]::GetDlgItem($dashboard, 105)
     [void](Result (Hook codex SessionStart 'codex-session-1122' 'C:\Projects\atlas-api'))
@@ -189,7 +200,29 @@ try {
     if ((Result $local) -ne 'allow' -or $local.ExitCode -ne 0 -or $last.HasExited) {
         throw 'Y all did not stay limited to direct Y requests.'
     }
-    'Windows smoke passed: Y all, workspace filtering, Repeat Y, popup placement, replies, Ask, cancellation, and pause.'
+    Invoke-Button $dashboard 103
+    if (Result $last) { throw 'Pause did not hand the remaining hook back.' }
+    Invoke-Button $dashboard 103
+    $previousCount = [YSmoke]::SendMessage($list, 0x18B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    $local = Hook 'request "Check dashboard Y all?"' $null
+    $null = Wait-For { [YSmoke]::SendMessage($list, 0x18B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq ($previousCount + 1) } 'the direct request session'
+    [void][YSmoke]::SendMessage($list, 0x186, [IntPtr]$previousCount, [IntPtr]::Zero)
+    [void][YSmoke]::PostMessage($dashboard, 0x111, [IntPtr]((1 -shl 16) -bor 106), $list)
+    $repeat = [YSmoke]::GetDlgItem($dashboard, 109)
+    $null = Wait-For {
+        [YSmoke]::IsWindowVisible($repeat) -and (Read-Control $dashboard 110) -eq 'Y all' -and
+            (Read-Control $dashboard 109) -eq 'Turn on'
+    } 'the dashboard Y all control'
+    Invoke-Button $dashboard 109
+    $null = Wait-For { (Read-Control $dashboard 109) -eq 'Turn off' } 'Y all to turn on'
+    Invoke-Button $dashboard 109
+    $null = Wait-For { (Read-Control $dashboard 109) -eq 'Turn on' } 'Y all to turn off'
+    Start-Sleep -Milliseconds 1200
+    if ($local.HasExited) { throw 'The dashboard did not disarm the direct request.' }
+    Invoke-Button $dashboard 109
+    if ((Result $local) -ne 'allow') { throw 'The dashboard did not allow the direct request.' }
+
+    'Windows smoke passed: CLI and dashboard Y all, workspace filtering, Repeat Y, popup placement, replies, Ask, cancellation, and pause.'
 } finally {
     foreach ($client in $clients) { if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }; $client.Dispose() }
     if (!$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }

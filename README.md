@@ -16,6 +16,8 @@ Before the WinGet community listing is available, download `Y-WinGet.zip` from a
 
 If you downloaded `Y-Windows.zip` directly, extract it and open PowerShell in the `y-windows` folder. Run `.\setup.ps1 -Cli` to add the bundle to your user PATH. Then run `y codex` in a new terminal. Run `.\setup.ps1 -Cli -Remove` before moving or deleting the extracted folder.
 
+For an update, use the same install channel. Reinstall with Cargo, run `scoop update y-windows` or `winget upgrade --exact --id Seaweed8888.Y`, or extract the new ZIP over the existing portable install after closing its Y sessions. Start a fresh terminal and run `y --version` to confirm which version Windows resolves. Then run `y codex`.
+
 ## Wrap a terminal program
 
 Run `y codex` in a regular console or inside VS Code's integrated terminal to start Codex inside Y. Codex must already be installed and available on PATH.
@@ -25,9 +27,18 @@ y codex
 .\out\YHook.exe run -- pwsh
 ```
 
-`y codex` starts with Codex's usual approval behavior. In the wrapped Codex terminal, include `$y-to-all` anywhere in a prompt to enable Y approvals for that session, or `$y-to-all off` to return to Codex's usual approval flow. Either works on its own. Submit one Y permission command per prompt. You can opt in at launch with `y codex --to-all`. Codex arguments follow `codex`, for example `y codex resume`. Codex app sessions use the app's approval controls.
+`y codex` starts with Y all enabled and passes `--no-daemon` to Codex so its server runs within the wrapped session. Use a Codex version that supports `--no-daemon`. In the wrapped terminal, submit `$y-to-all off` to return to manual approvals or `$y-to-all` to enable automatic approvals again. Either works on its own or alongside prompt text. Submit one Y permission command per prompt. Codex arguments follow `codex`, as in `y codex resume`. Codex app sessions use the app's approval controls.
 
-Y accepts the highlighted one-time option in recognized Codex command, terminal input, network, permission grant, file-edit, and MCP menus. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and human-required checkpoints stay manual.
+Y accepts the highlighted one-time option in recognized Codex command, terminal input, network, permission grant, file-edit, and MCP menus, including when the reason says that human approval is required. An exact line prompt can be opted in with `y run --yes-prompt "Continue? [y/N]" -- <program>`. Unknown layouts and project questions stay manual.
+
+To diagnose an approval, enable the optional JSON Lines log and use the usual launcher.
+
+```powershell
+$env:Y_APPROVAL_LOG = Join-Path $env:TEMP 'y-approvals.jsonl'
+y codex
+```
+
+Each entry includes the Y process ID, timestamp in Unix milliseconds, and source. `automatic` means Y sent the approval. `manual` means Y forwarded Enter or `y` on a recognized menu with the one-time option selected. Entries describe input sent to Codex and omit command text. A missing entry means the source is unknown.
 
 ## Install the skills
 
@@ -70,7 +81,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 ## Verify changes
 
-Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Each install must run `y codex` successfully before a tagged release can publish. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
+Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Before a tagged release can publish, every install channel must resolve the candidate version on PATH, launch with plain `y codex`, answer a one-time approval automatically, and log its source. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1

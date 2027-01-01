@@ -6,6 +6,8 @@ Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
 $out = Join-Path $PSScriptRoot 'out'
 $entries = [ordered]@{
     'y-windows/LICENSE' = 'LICENSE'
+    'y-windows/README.md' = 'README.md'
+    'y-windows/FUNCTIONALITY.md' = 'FUNCTIONALITY.md'
     'y-windows/out/y.exe' = 'out/YHook.exe'
     'y-windows/out/y-desktop.exe' = 'out/Y.exe'
 }

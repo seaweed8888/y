@@ -18,7 +18,7 @@ Y brings agent approvals and turn-completion replies to a bottom-right popup. Th
 
 - Show the originating session, workspace, and request before the user decides.
 - Route each decision or reply back to the agent hook that requested it.
-- **Y all** (`$y-to-all`) allows recognized one-time approvals in the wrapped terminal. It starts off in `y codex` and `y run`. Invoke `$y-to-all` to turn it on for that session. Outside the PTY, it allows direct Windows `y request` prompts after one second.
+- **Y all** (`$y-to-all`) allows recognized one-time approvals in the wrapped terminal. It starts on in `y codex` and off in `y run`. Inside the wrapper, use `$y-to-all off` to turn it off and `$y-to-all` to turn it on. Outside the PTY, it allows direct Windows `y request` prompts after one second.
 - **Repeat Y** answers supported permission requests for a selected agent session after one second. The agent retains control of its permission settings and sandbox.
 - Pause returns queued requests to their callers and turns off Y all and every Repeat Y switch.
 - Keep agent communication local to the current Windows account and desktop session. The session list and automatic approval settings reset on exit.

@@ -5,12 +5,13 @@ use std::{
     env,
     error::Error,
     ffi::OsString,
+    fs::{File, OpenOptions},
     io::{self, IsTerminal, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     process::ExitCode,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -34,6 +35,7 @@ struct Input {
     command_pending: bool,
     manual_at: Option<Instant>,
     pending_escape: Option<Instant>,
+    approval_log: Option<File>,
 }
 
 impl Input {
@@ -41,6 +43,21 @@ impl Input {
         let writer = self.writer.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         writer.write_all(bytes)?;
         writer.flush()
+    }
+
+    fn log_approval(&mut self, source: &str) {
+        if let Some(log) = &mut self.approval_log {
+            let event = serde_json::json!({
+                "event": "approval_submitted",
+                "source": source,
+                "pid": std::process::id(),
+                "unix_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            });
+            if let Err(error) = log.write_all(format!("{event}\n").as_bytes()) {
+                self.approval_log = None;
+                eprintln!("Y could not write the approval log: {error}");
+            }
+        }
     }
 
     fn flush_idle_escape(&mut self) -> io::Result<()> {
@@ -244,17 +261,9 @@ impl LocalCommands {
 
         if std::mem::take(&mut self.deferred_escape) {
             // ConPTY encodes Enter as CSI Vk;Sc;Uc;Kd;Cs;Rc _. Keep modified keys intact.
-            if let Some(key) = self.escape.strip_suffix(b"_") {
-                let fields: Vec<_> = key[2..].split(|&byte| byte == b';').collect();
-                if let [b"13", _, b"0" | b"13", b"1", modifiers, _] = fields.as_slice()
-                    && std::str::from_utf8(modifiers)
-                        .ok()
-                        .and_then(|flags| flags.parse::<u32>().ok())
-                        .is_some_and(|flags| flags & 0x1f == 0)
-                {
-                    self.escape.clear();
-                    return Some(b'\r');
-                }
+            if win32_key(&self.escape) == Some(&b"\r"[..]) {
+                self.escape.clear();
+                return Some(b'\r');
             }
             output.extend_from_slice(&self.escape);
         }
@@ -265,6 +274,31 @@ impl LocalCommands {
         }
         self.escape.clear();
         None
+    }
+}
+
+#[test]
+fn recognizes_unmodified_windows_approval_keys() {
+    assert_eq!(win32_key(b"\x1b[13;28;13;1;288;1_"), Some(&b"\r"[..]));
+    assert_eq!(win32_key(b"\x1b[89;21;121;1;0;1_"), Some(&b"y"[..]));
+    assert!(win32_key(b"\x1b[13;28;13;0;288;1_").is_none());
+    assert!(win32_key(b"\x1b[13;28;13;1;8;1_").is_none());
+}
+
+fn win32_key(bytes: &[u8]) -> Option<&'static [u8]> {
+    let fields = bytes.strip_prefix(b"\x1b[")?.strip_suffix(b"_")?;
+    let fields: Vec<_> = fields.split(|&byte| byte == b';').collect();
+    let [key, _, character, b"1", modifiers, _] = fields.as_slice() else {
+        return None;
+    };
+    let flags = std::str::from_utf8(modifiers).ok()?.parse::<u32>().ok()?;
+    if flags & 0x1f != 0 {
+        return None;
+    }
+    match (*key, *character) {
+        (b"13", b"0" | b"13") => Some(&b"\r"[..]),
+        (b"89", b"121") => Some(b"y"),
+        _ => None,
     }
 }
 
@@ -298,6 +332,7 @@ mod command_tests {
             command_pending: false,
             manual_at: None,
             pending_escape: None,
+            approval_log: None,
         };
         let mut commands = LocalCommands::default();
 
@@ -348,6 +383,7 @@ mod command_tests {
             command_pending: false,
             manual_at: None,
             pending_escape: None,
+            approval_log: None,
         };
         let mut commands = LocalCommands::default();
         commands
@@ -381,6 +417,7 @@ mod command_tests {
             command_pending: false,
             manual_at: None,
             pending_escape: None,
+            approval_log: None,
         };
         let mut commands = LocalCommands::default();
         let enter = b"\x1b[13;28;13;1;288;1_";
@@ -527,6 +564,18 @@ fn run(
             .map(|size| (size.ws_col, size.ws_row));
         pty_size(dimensions)
     };
+    let approval_log = env::var_os("Y_APPROVAL_LOG")
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|error| {
+                    io::Error::other(format!("Y could not open the approval log: {error}"))
+                })
+        })
+        .transpose()?;
     let mut size = size_now();
     #[cfg(windows)]
     let shell_rows = console
@@ -549,6 +598,7 @@ fn run(
         command_pending: false,
         manual_at: None,
         pending_escape: None,
+        approval_log,
     }));
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -565,6 +615,20 @@ fn run(
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
 
+    let display = Arc::new(Mutex::new(Display {
+        parser: vt100::Parser::new_with_callbacks(
+            size.rows,
+            size.cols,
+            0,
+            TerminalEvents {
+                answer_cursor_query: !io::stdin().is_terminal() || !io::stdout().is_terminal(),
+                cursor_query: None,
+                cleared: None,
+            },
+        ),
+        updated: Instant::now(),
+    }));
+
     let supervisor = thread::current();
     {
         let input = Arc::clone(&input);
@@ -573,6 +637,7 @@ fn run(
     }
     {
         let input = Arc::clone(&input);
+        let display = Arc::clone(&display);
         let codex = args.first().is_some_and(|program| program == "codex");
         let send_eof = !codex && yes_prompt.is_none() && !io::stdin().is_terminal();
         thread::spawn(move || {
@@ -610,32 +675,30 @@ fn run(
                 }
                 let mut input = input.lock().unwrap();
                 input.manual_at = Some(Instant::now());
+                let bytes = &buffer[..count];
+                let manual_approval = codex
+                    && input.approval_log.is_some()
+                    && !input.command_pending
+                    && prompt::manual_approval(
+                        display.lock().unwrap().parser.screen(),
+                        win32_key(bytes).unwrap_or(bytes),
+                    );
                 let result = if codex {
-                    controls.forward(&mut input, &buffer[..count])
+                    controls.forward(&mut input, bytes)
                 } else {
-                    input.write(&buffer[..count])
+                    input.write(bytes)
                 };
                 if result.is_err() {
                     break;
+                }
+                if manual_approval {
+                    input.log_approval("manual");
                 }
             }
         });
     }
 
     let started = Instant::now();
-    let display = Arc::new(Mutex::new(Display {
-        parser: vt100::Parser::new_with_callbacks(
-            size.rows,
-            size.cols,
-            0,
-            TerminalEvents {
-                answer_cursor_query: !io::stdin().is_terminal() || !io::stdout().is_terminal(),
-                cursor_query: None,
-                cleared: None,
-            },
-        ),
-        updated: Instant::now(),
-    }));
     let mut output = Some({
         let display = Arc::clone(&display);
         let input = Arc::clone(&input);
@@ -714,6 +777,7 @@ fn run(
                                 && input.write(reply).is_ok()
                             {
                                 last_sent = Some((key.clone(), cleared));
+                                input.log_approval("automatic");
                             }
                         }
                         None => last_sent = None,
