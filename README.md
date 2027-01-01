@@ -10,7 +10,7 @@ Y wraps interactive terminal programs. The Windows tray handles direct requests 
 | Scoop | `scoop install https://github.com/seaweed8888/y/releases/latest/download/y-windows.json` |
 | WinGet | `winget install --exact --id Seaweed8888.Y` once the package is listed in the community source |
 
-Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.0.2`.
+Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.1.0`.
 
 Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
 
@@ -27,7 +27,7 @@ y codex
 .\out\YHook.exe run -- pwsh
 ```
 
-`y codex` starts with Y all enabled and passes `--no-daemon` to Codex so its server runs within the wrapped session. Use a Codex version that supports `--no-daemon`. In the wrapped terminal, submit `$y-to-all off` to return to manual approvals or `$y-to-all` to enable automatic approvals again. Either works on its own or alongside prompt text. Submit one Y permission command per prompt. Codex arguments follow `codex`, as in `y codex resume`. Codex app sessions use the app's approval controls.
+`y codex` starts with Y all enabled and passes `--no-daemon` to Codex so its server runs within the wrapped session. Use a Codex version that supports `--no-daemon`. In the wrapped terminal, submit `$y-to-all off` to return to manual approvals or `$y-to-all` to enable automatic approvals again. Either works on its own. With the [skills](#install-the-skills) installed, either also works alongside prompt text. Submit one Y permission command per prompt. Codex arguments follow `codex`, as in `y codex resume`. Codex app sessions use the app's approval controls.
 
 ### Change the Codex permission level
 

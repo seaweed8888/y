@@ -309,6 +309,10 @@ fn y_to_all() {
 
     codex.submit("$y-to-all");
     assert_eq!(codex.output(), "needs-approval\n");
+
+    // Alongside other text, the skill runs the same command from Codex's shell.
+    codex.submit("Run `& $env:Y_PTY_CLI to-all off`");
+    assert_eq!(codex.output(), "Y all is off for this PTY session.\n");
 }
 
 #[test]
