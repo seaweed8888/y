@@ -21,8 +21,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $previousTag = gh release view --json tagName --jq .tagName
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read the current published release.' }
+          # A release published on the website creates the tag first and has no files yet, so skip empty releases.
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the published releases.' }
+          $previousTag = $releases | Where-Object { $_.assets -and !$_.draft -and !$_.prerelease } |
+              Sort-Object { [version]$_.tag_name.Substring(1) } | Select-Object -Last 1 -ExpandProperty tag_name
           $previousVersion = [version]($previousTag.Substring(1))
           $candidateVersion = [version]($env:GITHUB_REF_NAME.Substring(1))
           if ($candidateVersion -le $previousVersion) {
@@ -62,5 +65,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME out/Y-Windows.zip out/Y-Windows-WinGet.zip out/y-windows.json out/Y-WinGet.zip --verify-tag --generate-notes --latest
+          $files = 'out/Y-Windows.zip', 'out/Y-Windows-WinGet.zip', 'out/y-windows.json', 'out/Y-WinGet.zip'
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+              gh release upload $env:GITHUB_REF_NAME $files
+          } else {
+              gh release create $env:GITHUB_REF_NAME $files --verify-tag --generate-notes --latest
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
