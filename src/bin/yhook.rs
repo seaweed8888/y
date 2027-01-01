@@ -1,5 +1,7 @@
 use std::{env, ffi::OsString, io::IsTerminal, process::ExitCode};
 
+#[path = "cli/perms.rs"]
+mod perms;
 #[path = "cli/pty.rs"]
 mod pty;
 
@@ -10,6 +12,16 @@ fn main() -> ExitCode {
             println!("y {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Some("perms") if args.len() == 1 => match perms::current() {
+            Ok(level) => {
+                println!("{level}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Could not read the permission level: {error}.");
+                ExitCode::FAILURE
+            }
+        },
         Some("run") => pty::run_cli(&args[1..]),
         Some("codex") if !legacy_codex_hook(&args) => {
             if args.get(1).is_some_and(|arg| arg == "--to-all") {
@@ -135,7 +147,7 @@ fn native(args: &[OsString]) -> ExitCode {
         })
     } else {
         eprintln!(
-            "Usage: y codex [args...], y run -- <program>, y to-all [off], y start [--tray], y ask \"Question\", y request \"Description\", or y setup <codex|claude> [--remove]"
+            "Usage: y codex [args...], y run -- <program>, y to-all [off], y perms, y start [--tray], y ask \"Question\", y request \"Description\", or y setup <codex|claude> [--remove]"
         );
         return ExitCode::from(2);
     };
@@ -202,7 +214,7 @@ fn enable_y_all() -> std::process::ExitCode {
 #[cfg(not(windows))]
 fn native(_: &[OsString]) -> ExitCode {
     eprintln!(
-        "Usage: y codex [args...], y run -- <program> [args...] or y to-all [off] from inside a Y PTY"
+        "Usage: y codex [args...], y run -- <program> [args...], y perms, or y to-all [off] from inside a Y PTY"
     );
     ExitCode::from(2)
 }

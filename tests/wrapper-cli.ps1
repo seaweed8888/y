@@ -212,16 +212,18 @@ if ($Installer -eq 'ZIP') {
         throw 'ZIP removal left the bundle on the user PATH.'
     }
 
-    $skill = Join-Path $portable 'y-to-all\SKILL.md'
-    if ((Get-FileHash -LiteralPath $skill).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root '.agents\skills\y-to-all\SKILL.md')).Hash) {
-        throw 'The ZIP does not contain the current y-to-all skill.'
+    foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $root '.agents\skills') -Directory) {
+        $packaged = Join-Path $portable "$($skill.Name)\SKILL.md"
+        if ((Get-FileHash -LiteralPath $packaged).Hash -ne (Get-FileHash -LiteralPath (Join-Path $skill.FullName 'SKILL.md')).Hash) {
+            throw "The ZIP does not contain the current $($skill.Name) skill."
+        }
     }
-    $instructions = Get-Content -Raw -LiteralPath $skill
+    $instructions = Get-Content -Raw -LiteralPath (Join-Path $portable 'y-to-all\SKILL.md')
     if ($instructions -cnotmatch '(?m)^name: y-to-all\r?$' -or
         !$instructions.Contains('& $env:Y_PTY_CLI to-all') -or !$instructions.Contains('to-all off')) {
         throw 'The packaged y-to-all skill must identify itself and document enabling and disabling Y all.'
     }
-    'Packaged y-to-all skill passed.'
+    'Packaged skills passed.'
     return
 }
 

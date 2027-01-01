@@ -25,9 +25,35 @@ const FRAME_SETTLE: Duration = Duration::from_millis(125);
 const TICK: Duration = Duration::from_millis(25);
 const IDLE_TICK: Duration = Duration::from_millis(100);
 const STARTUP: Duration = Duration::from_millis(500);
+const LEVEL_TIMEOUT: Duration = Duration::from_secs(5);
 const TOGGLE: &[u8] = b"$y-to-all";
+/// The prompts that Y handles itself. Levels name the Codex permission profile to select.
+const COMMANDS: [(&str, Command); 6] = [
+    ("$y-to-all", Command::All(true)),
+    ("$y-to-all off", Command::All(false)),
+    ("$y-ask-for-approval", Command::Level(":ask-for-approval")),
+    ("$y-approve-for-me", Command::Level(":approve-for-me")),
+    ("$y-full-access", Command::Level(":danger-full-access")),
+    ("$y-read-only", Command::Level(":read-only")),
+];
+const CLEAR_LINE: &[u8] = b"\x15";
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Command {
+    All(bool),
+    Level(&'static str),
+}
+
+impl Command {
+    fn parse(prompt: &str) -> Option<Self> {
+        COMMANDS
+            .iter()
+            .find(|(name, _)| *name == prompt.trim())
+            .map(|&(_, command)| command)
+    }
+}
 
 struct Input {
     writer: Option<Box<dyn Write + Send>>,
@@ -43,6 +69,12 @@ impl Input {
         let writer = self.writer.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         writer.write_all(bytes)?;
         writer.flush()
+    }
+
+    fn arm(&mut self, armed: bool) {
+        self.armed = armed;
+        self.manual_at = None;
+        set_terminal_title(if armed { "Y all on" } else { "Y all off" });
     }
 
     fn log_approval(&mut self, source: &str) {
@@ -108,12 +140,12 @@ impl LocalCommands {
                         self.finish_word(&mut output);
                         self.finish_option();
                         if self.multiple {
-                            report_duplicate_directives();
+                            notify(
+                                "Y: Multiple permission commands in one prompt. Submit each command separately.",
+                            );
                             self.skip_lf = byte == b'\r';
                         } else if let Some(armed) = self.toggle {
-                            input.armed = armed;
-                            input.manual_at = None;
-                            set_terminal_title(if armed { "Y all on" } else { "Y all off" });
+                            input.arm(armed);
                             if self.has_message {
                                 output.push(byte);
                             }
@@ -336,7 +368,7 @@ fn win32_key_fields(bytes: &[u8]) -> Option<[&[u8]; 6]> {
 mod command_tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{Input, LocalCommands};
+    use super::{Command, Input, LocalCommands, composer, hold, typed};
 
     #[derive(Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -438,6 +470,42 @@ mod command_tests {
     }
 
     #[test]
+    fn reads_a_command_only_when_it_is_the_whole_prompt() {
+        for (rows, expected) in [
+            ("› $y-read-only ", Some(Command::Level(":read-only"))),
+            ("› $y-to-all off", Some(Command::All(false))),
+            ("› $y-read-only please", None),
+            ("› $y-perms", None),
+            ("$y-read-only", None),
+            ("› $y-read-only\r\n  and more\x1b[A", None),
+            ("› $y-read-only\r\n\r\n› Ask Codex", None),
+        ] {
+            let mut parser = vt100::Parser::new(5, 60, 0);
+            parser.process(rows.as_bytes());
+            let command = composer(parser.screen()).and_then(|draft| Command::parse(&draft));
+            assert_eq!(command, expected, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn holds_console_keys_until_enter_submits_the_command() {
+        let mut held = String::new();
+        // Shift, $, y and Backspace as the console sends them, then plain terminal input.
+        let keys = b"\x1b[16;42;0;1;16;1_\x1b[52;5;36;1;16;1_\x1b[52;5;36;0;16;1_\x1b[16;42;0;0;0;1_\x1b[89;21;121;1;0;1_\x1b[89;21;121;0;0;1_\x1b[8;14;8;1;0;1_";
+        assert_eq!(typed(keys), "$y\x08");
+        assert_eq!(hold(&mut held, &typed(keys)), None);
+        assert_eq!(held, "$");
+        assert_eq!(hold(&mut held, &typed(b"y-to-all off")), None);
+        let enter = typed(b"\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_");
+        assert_eq!(hold(&mut held, &enter).as_deref(), Some("$y-to-all off"));
+        assert!(held.is_empty());
+
+        assert_eq!(hold(&mut held, "$y-read-only\x1b"), None);
+        assert!(held.is_empty());
+        assert_eq!(typed(b"\x1b[0;0;27;1;0;1_\x1b[13;28;13;0;0;1_"), "");
+    }
+
+    #[test]
     fn handles_windows_enter_on_local_commands_without_consuming_modified_keys() {
         let capture = Capture::default();
         let sent = Arc::clone(&capture.0);
@@ -481,17 +549,79 @@ mod command_tests {
     }
 }
 
-fn report_duplicate_directives() {
-    const NOTICE: &str =
-        "Y: Multiple permission commands in one prompt. Submit each command separately.";
+/// The text of the keys pressed in console input. Plain terminal input is already text.
+fn typed(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for part in bytes.split_inclusive(|&byte| byte == b'_') {
+        match win32_key_fields(part) {
+            // Key 0 marks text without a key, such as a paste marker.
+            Some([key, _, character, b"1", ..]) if key != b"0" => text.extend(
+                std::str::from_utf8(character)
+                    .ok()
+                    .and_then(|code| char::from_u32(code.parse().ok()?))
+                    .filter(|&character| character != '\0'),
+            ),
+            Some(_) => {}
+            None => text.push_str(&String::from_utf8_lossy(part)),
+        }
+    }
+    text
+}
+
+/// Adds typed text to a held command. Returns the command when Enter submits it.
+fn hold(held: &mut String, text: &str) -> Option<String> {
+    for character in text.chars() {
+        match character {
+            '\r' | '\n' => return Some(std::mem::take(held)),
+            '\x03' | '\x1b' => {
+                held.clear();
+                return None;
+            }
+            '\x08' | '\x7f' => {
+                held.pop();
+            }
+            _ => held.push(character),
+        }
+    }
+    None
+}
+
+/// The prompt in a one-line Codex composer, which is where Codex keeps the cursor.
+fn composer(screen: &vt100::Screen) -> Option<String> {
+    let (row, _) = screen.cursor_position();
+    let mut rows = screen.rows(0, screen.size().1).skip(row.into());
+    let prompt = rows.next()?.trim().strip_prefix("› ")?.to_owned();
+    rows.next()
+        .is_none_or(|below| below.trim().is_empty())
+        .then_some(prompt)
+}
+
+/// Has Codex run its own /permissions command, so Codex checks and applies the level.
+fn select_level(profile: &str, input: &Mutex<Input>, display: &Mutex<Display>) -> io::Result<()> {
+    let command = format!("/permissions {profile}");
+    let replacement = [CLEAR_LINE, PASTE_START, command.as_bytes(), PASTE_END].concat();
+    input.lock().unwrap().write(&replacement)?;
+    let sent = Instant::now();
+    // Enter could send a draft or accept a menu choice. Wait until the composer holds only this.
+    while composer(display.lock().unwrap().parser.screen()).as_ref() != Some(&command) {
+        if sent.elapsed() > LEVEL_TIMEOUT {
+            notify("Y: Permission level not changed. Submit the command from an empty prompt.");
+            return Ok(());
+        }
+        thread::sleep(TICK);
+    }
+    input.lock().unwrap().write(b"\r")
+}
+
+fn notify(notice: &str) {
     let stderr = io::stderr();
     if stderr.is_terminal() {
-        set_terminal_title(NOTICE);
+        set_terminal_title(notice);
         // Notify the terminal without moving Codex's cursor or printing into the composer.
-        let notification = format!("\x1b]9;{NOTICE}\x07");
+        let notification = format!("\x1b]9;{notice}\x07");
         let _ = stderr.lock().write_all(notification.as_bytes());
     } else {
-        eprintln!("{NOTICE}");
+        eprintln!("{notice}");
     }
 }
 
@@ -674,6 +804,7 @@ fn run(
             let mut stdin = io::stdin().lock();
             let mut buffer = [0u8; 4096];
             let mut controls = LocalCommands::default();
+            let mut held = String::new();
             #[cfg(windows)]
             let mut at_line_start = true;
             loop {
@@ -703,9 +834,44 @@ fn run(
                 {
                     at_line_start = byte == b'\r';
                 }
-                let mut input = input.lock().unwrap();
-                input.manual_at = Some(Instant::now());
                 let bytes = &buffer[..count];
+                input.lock().unwrap().manual_at = Some(Instant::now());
+                if codex {
+                    let text = typed(bytes);
+                    let (draft, approval) = {
+                        let frame = display.lock().unwrap();
+                        let screen = frame.parser.screen();
+                        (composer(screen), prompt::recognize(screen, None))
+                    };
+                    // An open approval reads letters as shortcuts, so the y in $y would accept it.
+                    let holding = !held.is_empty() || approval.is_some() && text.starts_with('$');
+                    if holding && !text.is_empty() {
+                        match hold(&mut held, &text).map(|command| Command::parse(&command)) {
+                            Some(Some(Command::All(armed))) => input.lock().unwrap().arm(armed),
+                            Some(_) => notify("Y: Answer the open request first."),
+                            None => {}
+                        }
+                        continue;
+                    }
+                    if win32_key(bytes).unwrap_or(bytes) == b"\r"
+                        && let Some(command) = draft.and_then(|draft| Command::parse(&draft))
+                    {
+                        controls = LocalCommands::default();
+                        let result = match command {
+                            Command::All(armed) => {
+                                let mut input = input.lock().unwrap();
+                                input.arm(armed);
+                                input.write(CLEAR_LINE)
+                            }
+                            Command::Level(profile) => select_level(profile, &input, &display),
+                        };
+                        if result.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                let mut input = input.lock().unwrap();
                 let manual_approval = codex
                     && input.approval_log.is_some()
                     && !input.command_pending

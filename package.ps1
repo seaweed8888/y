@@ -11,8 +11,9 @@ $entries = [ordered]@{
     'y-windows/out/y-desktop.exe' = 'out/Y.exe'
 }
 if (!$WinGet) {
-    $entries['y-windows/SKILL.md'] = '.agents/skills/y-windows/SKILL.md'
-    $entries['y-to-all/SKILL.md'] = '.agents/skills/y-to-all/SKILL.md'
+    foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '.agents/skills') -Directory) {
+        $entries["$($skill.Name)/SKILL.md"] = ".agents/skills/$($skill.Name)/SKILL.md"
+    }
     $entries['y-windows/setup.ps1'] = 'setup.ps1'
 }
 foreach ($source in $entries.Values) {
