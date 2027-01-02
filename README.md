@@ -31,19 +31,25 @@ y codex
 
 ### Change the Codex permission level
 
-Submit one of these in the wrapped terminal from an empty prompt. Y passes it to Codex's own `/permissions` command, which must accept a profile name as it does in Codex 0.180.0.
+Submit one of these in the wrapped terminal from an empty prompt. Y passes the level commands to Codex's own `/permissions` command, which must accept a profile name as it does in Codex 0.180.0.
 
-| Command | Codex level |
+| Command | Result |
 | --- | --- |
 | `$y-ask-for-approval` | Ask for approval |
 | `$y-approve-for-me` | Approve for me |
 | `$y-full-access` | Full Access, after you confirm Codex's warning |
 | `$y-read-only` | Read Only |
 | `$y-perms` | Outputs the current level and nothing else |
+| `$y-to-all` | Y answers approval prompts for you, which is the default in `y codex` |
+| `$y-to-all off` | You answer approval prompts yourself |
 
 Answer an open approval before you change the level. The level lasts for the session. Codex refuses a level that your organization disables and says so. Only the terminal accepts the level commands, so an agent cannot use Y to raise its own access. `$y-perms` is a skill, so install the skills first. It reports the level in effect for the turn that runs it.
 
 Levels and Y all are separate. With Y all on, Y still answers the approval prompts that Ask for approval and Read Only produce. Submit `$y-to-all off` to answer them yourself.
+
+A new session starts at the level in your Codex configuration. For example, `sandbox_mode = "danger-full-access"` in `config.toml` starts it without a sandbox until you choose another level.
+
+To check your setup, start `y codex`, submit `$y-read-only`, then submit `$y-perms`. It prints `Read Only`.
 
 ### Approvals
 
@@ -101,7 +107,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Before a tagged release can publish, every install channel must resolve the candidate version on PATH, launch with plain `y codex`, answer a one-time approval automatically, and log its source. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
 
-The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command to the real Codex terminal app with a local stand-in for the model. With Codex on PATH, run the same check with `cargo test --test skill_commands -- --include-ignored`.
+The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command to the real Codex terminal app with a local stand-in for the model. With Codex on PATH, run the same check with `cargo test --test skill_commands -- --include-ignored`. It confirms each level in Codex's status line and session log. It does not test a real model's replies or whether Codex's sandbox enforces the level.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
