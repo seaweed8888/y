@@ -1,12 +1,17 @@
 const SELECTED: &str = "› 1. ";
-const CLAUDE_SELECTED: &str = "❯ 1. Yes";
+/// Claude Code draws the second one in a console that may lack symbols, such as the classic one.
+const CLAUDE_SELECTED: [&str; 2] = ["❯ 1. Yes", "> 1. Yes"];
 
 pub(super) fn recognize(
     screen: &vt100::Screen,
     yes_prompt: Option<&str>,
 ) -> Option<(String, &'static [u8])> {
     let contents = screen.contents();
-    if yes_prompt.is_none() && contents.contains(CLAUDE_SELECTED) {
+    if yes_prompt.is_none()
+        && CLAUDE_SELECTED
+            .iter()
+            .any(|choice| contents.contains(choice))
+    {
         let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
         // Codex can print this text, so keep looking when the menu does not match.
         if let Some(approval) = claude_approval(&rows) {
@@ -89,7 +94,10 @@ fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'s
 /// A Claude Code tool approval with its one-time choice selected.
 fn claude_approval(rows: &[String]) -> Option<(String, &'static [u8])> {
     let lines: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
-    let selected = lines.iter().rposition(|line| *line == CLAUDE_SELECTED)?;
+    let selected = lines
+        .iter()
+        .rposition(|line| CLAUDE_SELECTED.contains(line))?;
+    let marker = lines[selected].strip_suffix("1. Yes")?;
     // The question can wrap. Details of the request can sit right above it.
     let question = lines[..selected]
         .iter()
@@ -120,7 +128,7 @@ fn claude_approval(rows: &[String]) -> Option<(String, &'static [u8])> {
         .copied()
         .filter(|line| !line.is_empty() && !line.starts_with("↑ "))
         .collect();
-    let choices = approval_choices(&choices, "❯ ")?;
+    let choices = approval_choices(&choices, marker)?;
     if !matches!(
         choices.last()?.as_str(),
         "No" | "No, and tell Claude what to do differently"
@@ -465,6 +473,8 @@ Press enter to confirm or esc to cancel";
         assert_ne!(detailed, CLAUDE);
         for prompt in [CLAUDE, &fetch, &wrapped, &scrolled, &agent, &detailed] {
             assert_eq!(claude(prompt).expect(prompt).1, b"1");
+            let plain = prompt.replace('❯', ">");
+            assert_eq!(claude(&plain).expect(&plain).1, b"1");
         }
         let busy = CLAUDE.replace("● Making", "✽ Making");
         assert_eq!(claude(&busy), claude(CLAUDE));
@@ -487,6 +497,7 @@ Press enter to confirm or esc to cancel";
             let prompt = CLAUDE.replace(from, to);
             assert_ne!(prompt, CLAUDE);
             assert!(claude(&prompt).is_none(), "{prompt}");
+            assert!(claude(&prompt.replace('❯', ">")).is_none(), "{prompt}");
         }
     }
 

@@ -153,7 +153,7 @@ cargo test --test claude_commands -- --include-ignored
 ```
 
 - **Codex.** Each command runs on Codex's background server with colors and on a private server without them, because Codex draws its prompt differently in each. The checks confirm each level in Codex's status line and session log. Codex does not start its background server from an administrator terminal, so the checks skip that half there.
-- **Claude Code.** Each command runs in both of Claude Code's renderers. The checks confirm each level in the status line and session log. They also approve one of each supported request and confirm that questions, plans, and startup warnings stay open.
+- **Claude Code.** Each command runs in both of Claude Code's renderers, once as in Windows Terminal and once as in the classic console, where Claude Code draws a plain `>` prompt. The checks confirm each level in the status line and session log. They also approve one of each supported request and confirm that questions, plans, and startup warnings stay open.
 
 These checks do not test a real model's replies or whether the agent enforces the level.
 

@@ -38,7 +38,8 @@ const BYPASS: [&str; 3] = [
 /// How a test starts Claude Code.
 #[derive(Clone, Copy)]
 struct Launch {
-    /// The fullscreen renderer opens menus above the composer, and the classic one below it.
+    /// The fullscreen renderer opens menus above the composer, and the classic one below it. Its
+    /// tests also run as in the classic Windows console, where Claude Code draws plain symbols.
     classic: bool,
     /// Answers the questions that Claude Code asks at startup about the folder and about Bypass
     /// permissions.
@@ -50,6 +51,7 @@ struct Claude {
     tui: Tui,
     prompts: mpsc::Receiver<String>,
     home: PathBuf,
+    marker: char,
 }
 
 impl Claude {
@@ -97,21 +99,28 @@ impl Claude {
             .env("Y_APPROVAL_LOG", home.join("approvals.jsonl"));
         if launch.classic {
             command.env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "1");
+            for terminal in ["WT_SESSION", "TERM", "TERM_PROGRAM", "TERMINAL_EMULATOR"] {
+                command.env_remove(terminal);
+            }
+        } else {
+            command.env("WT_SESSION", "1");
         }
         Self {
             tui: Tui::start(&mut command),
             prompts,
             home,
+            marker: if launch.classic { '>' } else { '❯' },
         }
     }
 
     /// Types a prompt and waits until the composer shows it.
     fn draft(&mut self, text: &str) {
         self.type_keys(text);
+        let prompt = format!("{} {text}", self.marker);
         self.wait_for(text, |screen| {
             screen
                 .rows(0, screen.size().1)
-                .any(|row| row.replace('\u{a0}', " ").trim() == format!("❯ {text}"))
+                .any(|row| row.replace('\u{a0}', " ").trim() == prompt)
         });
     }
 
@@ -149,7 +158,8 @@ impl Claude {
             screen.rows(0, screen.size().1).any(|row| {
                 // Claude Code shows a placeholder for a long paste.
                 let row = row.replace('\u{a0}', " ");
-                row.starts_with("❯ Use ") || row.starts_with("❯ [Pasted text")
+                row.strip_prefix(self.marker)
+                    .is_some_and(|row| row.starts_with(" Use ") || row.starts_with(" [Pasted text"))
             })
         });
         self.press_enter();

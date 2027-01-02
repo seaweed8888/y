@@ -46,6 +46,8 @@ const CLAUDE_LEVELS: [(&str, &str); 5] = [
     ("y-auto", "auto mode"),
     ("y-bypass-permissions", BYPASS),
 ];
+/// Claude Code draws the second one in a console that may lack symbols, such as the classic one.
+const CLAUDE_MARKERS: [char; 2] = ['❯', '>'];
 /// Claude Code offers this mode only at launch, so no command selects it.
 const DONT_ASK: &str = "don't ask";
 const BYPASS: &str = "bypass permissions";
@@ -601,10 +603,12 @@ mod command_tests {
         ] {
             let mut parser = vt100::Parser::new(16, 60, 0);
             let screen = format!("{above}\r\n{rule}\r\n❯ {draft}\r\n{rule}\r\n{below}");
-            parser.process(screen.as_bytes());
-            let typed = composer(parser.screen(), Agent::Claude).unwrap();
-            assert_eq!(typed, draft);
-            assert_eq!(complete(parser.screen(), typed), expected);
+            for screen in [screen.replace('❯', ">"), screen] {
+                parser.process(format!("\x1b[2J\x1b[H{screen}").as_bytes());
+                let typed = composer(parser.screen(), Agent::Claude).unwrap();
+                assert_eq!(typed, draft);
+                assert_eq!(complete(parser.screen(), typed), expected);
+            }
         }
     }
 
@@ -765,7 +769,13 @@ fn composer(screen: &vt100::Screen, agent: Agent) -> Option<String> {
     if agent == Agent::Claude {
         let (top, bottom) = claude_composer(&rows)?;
         let draft: Vec<&str> = rows[top + 1..bottom].iter().map(|row| row.trim()).collect();
-        return Some(draft.join(" ").strip_prefix('❯')?.trim().to_owned());
+        return Some(
+            draft
+                .join(" ")
+                .strip_prefix(CLAUDE_MARKERS)?
+                .trim()
+                .to_owned(),
+        );
     }
     // Codex keeps the cursor in its composer.
     let cursor = usize::from(screen.cursor_position().0);
@@ -818,7 +828,12 @@ fn complete(screen: &vt100::Screen, draft: String) -> String {
     let below = rows[bottom + 1..].iter().take_while(menu);
     above
         .chain(below)
-        .find_map(|row| row.strip_prefix("  ❯ ")?.split_whitespace().next())
+        .find_map(|row| {
+            row.strip_prefix("  ")?
+                .strip_prefix(CLAUDE_MARKERS)?
+                .split_whitespace()
+                .next()
+        })
         .filter(|command| {
             // The menu also matches letters that are apart, such as /yplan.
             let mut letters = command.chars();

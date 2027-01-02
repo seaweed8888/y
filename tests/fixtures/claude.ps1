@@ -36,6 +36,10 @@ if ($Scenario -eq 'approvals') {
     Show-Prompt (Get-Request 'Do you want to proceed?' -Details 'Tool use', 'Web Search("example")', "$([char]0x2502) This tool: Web Search")
     Assert-Approval D1
 
+    # The marker in a console that may lack symbols.
+    Show-Prompt ($command -replace $mark, '>')
+    Assert-Approval D1
+
     Show-Prompt (Get-Request 'Do you want to deploy?' -Footer "up/down to navigate $dot enter to select")
     Assert-Manual 'the multiple-choice question'
     Show-Prompt (Get-Request 'Exit plan mode?')
