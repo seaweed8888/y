@@ -6,6 +6,7 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -17,6 +18,8 @@ use serde_json::{Value, json};
 
 const SKILLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.agents/skills");
 const WAIT: Duration = Duration::from_secs(45);
+const SKILL_MENU: &str = "enter insert";
+const DETACHED_PROCESS: u32 = 8;
 
 struct Codex {
     child: Child,
@@ -50,6 +53,7 @@ impl Codex {
         let config = format!(
             "model = 'stand-in'\nmodel_provider = 'local'\ncheck_for_update_on_startup = false\n\
              [analytics]\nenabled = false\n\
+             [tui]\nstatus_line = ['model-with-reasoning', 'permissions', 'approval-mode']\n\
              [model_providers.local]\nname = 'local'\nbase_url = 'http://127.0.0.1:{port}/v1'\nwire_api = 'responses'\n\
              [windows]\nsandbox = 'unelevated'\n\
              [projects.'{}']\ntrust_level = 'trusted'\n",
@@ -81,6 +85,8 @@ impl Codex {
             .env("PATH", format!("{};{path}", home.display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            // Y copies the size of its console. Without one, it uses 100 by 30 like the screen here.
+            .creation_flags(DETACHED_PROCESS)
             .spawn()
             .unwrap();
         let screen = Arc::new(Mutex::new(vt100::Parser::new(30, 100, 0)));
@@ -103,16 +109,20 @@ impl Codex {
         codex
     }
 
-    fn see(&self, text: &str) {
+    fn wait_for(&self, goal: &str, reached: impl Fn(&vt100::Screen) -> bool) {
         let started = Instant::now();
-        while !self.shows(text) {
+        while !reached(self.screen.lock().unwrap().screen()) {
             assert!(
                 started.elapsed() < WAIT,
-                "Codex did not show {text:?}:\n{}",
+                "Codex did not show {goal}:\n{}",
                 self.screen.lock().unwrap().screen().contents()
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn see(&self, text: &str) {
+        self.wait_for(text, |screen| screen.contents().contains(text));
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -135,20 +145,41 @@ impl Codex {
             self.stdin.write_all(events.as_bytes()).unwrap();
             thread::sleep(Duration::from_millis(20));
         }
-        // Codex treats Enter right after fast input as part of a paste.
-        thread::sleep(Duration::from_millis(400));
     }
 
+    fn press_enter(&mut self) {
+        // Codex treats Enter right after fast input as part of a paste.
+        thread::sleep(Duration::from_millis(400));
+        self.type_keys("\r");
+    }
+
+    /// Submits a prompt once Codex shows it in the composer, which holds the cursor.
     fn submit(&mut self, text: &str) {
         self.type_keys(text);
-        self.type_keys("\r");
+        let prompt = format!("› {text}");
+        self.wait_for(&prompt, |screen| {
+            let (row, _) = screen.cursor_position();
+            let mut rows = screen.rows(0, screen.size().1);
+            rows.nth(row.into()).is_some_and(|row| row.trim() == prompt)
+        });
+        if text.starts_with('$') && !text.contains(' ') {
+            self.see(SKILL_MENU);
+        }
+        self.press_enter();
+    }
+
+    /// Submits a skill command that the first Enter completed from the skill menu.
+    fn submit_completed(&mut self) {
+        self.wait_for("a closed skill menu", |screen| {
+            !screen.contents().contains(SKILL_MENU)
+        });
+        self.press_enter();
     }
 
     /// Submits $y-perms and returns what its command printed.
     fn perms(&mut self) -> String {
-        // The first Enter picks the skill from the menu.
         self.submit("$y-perms");
-        self.type_keys("\r");
+        self.submit_completed();
         self.output()
     }
 
@@ -165,11 +196,20 @@ impl Codex {
 
     fn select(&mut self, command: &str, label: &str) {
         self.submit(command);
+        self.check(label);
+    }
+
+    fn check(&mut self, label: &str) {
         if label == "Full Access" {
             self.see("Enable full access?");
-            self.type_keys("\r");
+            self.press_enter();
         }
-        self.see(&format!("Permission selection requested: {label}"));
+        // The status line changes once the level applies. Codex can hold a prompt sent before that.
+        let status = match label {
+            "Read Only" | "Full Access" => label.into(),
+            _ => format!("Workspace · {label}"),
+        };
+        self.see(&format!("stand-in default · {status}"));
         assert_eq!(self.perms(), format!("{label}\n"));
     }
 }
@@ -272,10 +312,9 @@ fn y_full_access() {
 #[ignore = "needs Codex"]
 fn y_read_only() {
     let mut codex = Codex::start("read-only");
-    // The first Enter completes the name from the skill menu.
     codex.submit("$y-read-on");
-    codex.see("› $y-read-only");
-    codex.select("", "Read Only");
+    codex.submit_completed();
+    codex.check("Read Only");
 }
 
 #[test]
@@ -296,18 +335,18 @@ fn y_to_all() {
     thread::sleep(Duration::from_secs(1));
     assert!(codex.shows(question), "Y approved while off");
 
-    // A level command must not accept the open request.
-    codex.submit("$y-read-only");
+    // Y holds a command typed here. A level command must not accept the open request.
+    codex.type_keys("$y-read-only\r");
     thread::sleep(Duration::from_secs(2));
     assert!(
         codex.shows(question),
         "A level command answered an approval"
     );
-    codex.submit("$y-to-all off");
+    codex.type_keys("$y-to-all off\r");
     thread::sleep(Duration::from_secs(1));
     assert!(codex.shows(question), "Turning Y off answered an approval");
 
-    codex.submit("$y-to-all");
+    codex.type_keys("$y-to-all\r");
     assert_eq!(codex.output(), "needs-approval\n");
 
     // Alongside other text, the skill runs the same command from Codex's shell.
