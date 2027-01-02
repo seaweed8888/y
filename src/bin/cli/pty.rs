@@ -526,6 +526,10 @@ mod command_tests {
         for (rows, expected) in [
             ("› $y-read-only ", Some(Command::Profile(":read-only"))),
             ("› $y-to-all off", Some(Command::All(false))),
+            (
+                "\x1b[1m»\x1b[22m $y-read-only",
+                Some(Command::Profile(":read-only")),
+            ),
             ("› $y-read-only please", None),
             ("› $y-perms", None),
             ("› $y-accept-edits", None),
@@ -553,11 +557,21 @@ mod command_tests {
             ("› $y-read-only\r\n────\r\n  status", None),
         ] {
             let mut parser = vt100::Parser::new(5, 60, 0);
-            parser.process(rows.as_bytes());
+            parser.process(rows.replace("› ", "\x1b[1m›\x1b[22m ").as_bytes());
             let command = composer(parser.screen(), Agent::Codex)
                 .and_then(|draft| Command::parse(&draft, Agent::Codex));
             assert_eq!(command, expected, "{rows:?}");
         }
+
+        let mut parser = vt100::Parser::new(6, 60, 0);
+        parser.process(
+            "────\r\n\x1b[1m›\x1b[22m A heading\r\n\r\n  › $y-read-only\r\n────\x1b[4;10H"
+                .as_bytes(),
+        );
+        let draft = composer(parser.screen(), Agent::Codex).unwrap();
+        assert!(draft.starts_with("A heading"));
+        assert!(draft.ends_with("› $y-read-only"));
+        assert_eq!(Command::parse(&draft, Agent::Codex), None);
     }
 
     #[test]
@@ -647,7 +661,7 @@ mod command_tests {
             ),
         ] {
             let mut parser = vt100::Parser::new(5, 60, 0);
-            parser.process(rows.as_bytes());
+            parser.process(rows.replace("› ", "\x1b[1m›\x1b[22m ").as_bytes());
             let prompt = composer(parser.screen(), Agent::Codex).unwrap();
             assert_eq!(directive(&prompt), expected, "{rows:?}");
         }
@@ -792,9 +806,22 @@ fn composer(screen: &vt100::Screen, agent: Agent) -> Option<String> {
     }
     // Codex keeps the cursor in its composer.
     let cursor = usize::from(screen.cursor_position().0);
-    let start = rows[..=cursor]
+    let (start, _) = rows[..=cursor]
         .iter()
-        .rposition(|row| row.trim_start().starts_with("› "))?;
+        .enumerate()
+        .rev()
+        .find(|(index, row)| {
+            let text = row.trim_start_matches(' ');
+            let (glyph, _) = text.split_once(' ').unwrap_or_default();
+            if !matches!(glyph, "›" | "»") {
+                return false;
+            }
+            // Codex draws the prompt marker in bold. A pasted quotation uses the draft's style.
+            let column = (row.len() - text.len()) as u16;
+            screen
+                .cell(*index as u16, column)
+                .is_some_and(|cell| cell.bold())
+        })?;
     // A framed composer can contain blank lines. The lower rule ends the draft.
     let frame_rule = start
         .checked_sub(1)
@@ -825,14 +852,16 @@ fn composer(screen: &vt100::Screen, agent: Agent) -> Option<String> {
         }
         end
     };
-    (start + end > cursor).then(|| {
-        draft_rows[..end]
-            .iter()
-            .map(|row| row.trim())
-            .collect::<Vec<_>>()
-            .join(" ")["› ".len()..]
-            .to_owned()
-    })
+    if start + end <= cursor {
+        return None;
+    }
+    let draft = draft_rows[..end]
+        .iter()
+        .map(|row| row.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (_, text) = draft.split_once(' ')?;
+    Some(text.to_owned())
 }
 
 /// The rules around the Claude Code composer. Claude Code indents what an agent prints, so a rule
@@ -1609,12 +1638,13 @@ enum ShellRepaint {
 }
 
 impl ShellRepaint {
+    const HOME: &[u8] = b"\x1b[H";
+    const BLANK_ROW: &[u8] = b"\x1b[K\r\n";
+    const EXIT_MODES: [&[u8]; 2] = [b"\x1b[?2004l", b"\x1b]7501;state=clear\x1b\\"];
+
     fn preserve(&mut self, bytes: &mut [u8], shell_rows: usize) -> usize {
         const LEAVE: &[u8] = b"\x1b[?1049l";
-        const HOME: &[u8] = b"\x1b[H";
-        const BLANK_ROW: &[u8] = b"\x1b[K\r\n";
-        // shortcut: recognize the known ConPTY exit repaint; extend this if the renderer changes.
-        const EXIT_MODES: [&[u8]; 3] = [HOME, b"\x1b[?2004l", b"\x1b]7501;state=clear\x1b\\"];
+        let exit_prefixes = [Self::HOME, Self::EXIT_MODES[0], Self::EXIT_MODES[1]];
         if shell_rows == 0 {
             return bytes.len();
         }
@@ -1635,60 +1665,80 @@ impl ShellRepaint {
                         .map_or(rest.len(), |next| next + 1);
                 }
                 Self::Leaving => {
-                    if let Some(mode) = EXIT_MODES.iter().find(|mode| rest.starts_with(mode)) {
-                        if *mode == HOME {
-                            match Self::empty_repaint(rest, HOME, BLANK_ROW) {
-                                Ok(Some(length)) => {
-                                    // The host already restored its shell, with its current wrapping.
-                                    rest[..length].fill(0);
-                                    offset += length;
-                                    *self = Self::Normal;
-                                    continue;
-                                }
-                                // Bound the lookahead so the output buffer always has room to read.
-                                Ok(None) if rest.len() < 4096 => break,
-                                _ => *self = Self::Restoring(shell_rows),
+                    if rest.starts_with(Self::HOME) {
+                        match Self::discard_empty_repaint(rest) {
+                            Ok(Some(length)) => {
+                                offset += length;
+                                *self = Self::Normal;
+                            }
+                            // Bound the lookahead so the output buffer always has room to read.
+                            Ok(None) if rest.len() < 4096 => break,
+                            _ => {
+                                *self = Self::Restoring(shell_rows);
+                                offset += Self::HOME.len();
                             }
                         }
+                    } else if let Some(mode) =
+                        Self::EXIT_MODES.iter().find(|mode| rest.starts_with(mode))
+                    {
                         offset += mode.len();
-                    } else if EXIT_MODES.iter().any(|mode| mode.starts_with(rest)) {
+                    } else if exit_prefixes.iter().any(|mode| mode.starts_with(rest)) {
                         break;
                     } else {
                         *self = Self::Normal;
                     }
                 }
-                Self::Restoring(rows) if rest.starts_with(BLANK_ROW) => {
+                Self::Restoring(rows) if rest.starts_with(Self::BLANK_ROW) => {
                     // ConPTY never captured the parent shell's rows above its inherited cursor.
                     rest[..3].fill(b'\r');
-                    offset += BLANK_ROW.len();
+                    offset += Self::BLANK_ROW.len();
                     *rows -= 1;
                     if *rows == 0 {
                         *self = Self::Normal;
                     }
                 }
-                Self::Restoring(_) if BLANK_ROW.starts_with(rest) => break,
+                Self::Restoring(_) if Self::BLANK_ROW.starts_with(rest) => break,
                 Self::Restoring(_) => *self = Self::Normal,
             }
         }
         offset
     }
 
-    // ConPTY repaints its empty main screen before showing the cursor and printing the exit text.
-    // Report an incomplete prefix separately from a repaint that contains real output.
-    fn empty_repaint(bytes: &[u8], home: &[u8], blank_row: &[u8]) -> Result<Option<usize>, ()> {
-        let mut rest = &bytes[home.len()..];
-        while let Some(next) = rest.strip_prefix(blank_row) {
+    // shortcut: recognize an empty ConPTY exit repaint, with mode resets before or after it.
+    // An incomplete prefix needs more input. Other output is left to the normal relay.
+    fn discard_empty_repaint(bytes: &mut [u8]) -> Result<Option<usize>, ()> {
+        let mut rest = &bytes[Self::HOME.len()..];
+        while let Some(next) = rest.strip_prefix(Self::BLANK_ROW) {
             rest = next;
         }
-        const POSITION: &[u8] = b"\x1b[K\x1b[";
-        const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
-        let Some(position) = rest.strip_prefix(POSITION) else {
-            return if POSITION.starts_with(rest) || blank_row.starts_with(rest) {
-                Ok(None)
-            } else {
-                Err(())
-            };
-        };
+        if Self::BLANK_ROW.starts_with(rest) {
+            return Ok(None);
+        }
+        let mut tail = rest.strip_prefix(b"\x1b[K").ok_or(())?;
+
+        // ConPTY can advance over the last erased row before resetting terminal modes.
+        if let Some(params) = tail.strip_prefix(b"\x1b[") {
+            let digits = params
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if digits > 0 && params.get(digits) == Some(&b'C') {
+                tail = &params[digits + 1..];
+            }
+        }
+
+        let mode_start = bytes.len() - tail.len();
+        while let Some(next) = Self::EXIT_MODES
+            .iter()
+            .find_map(|mode| tail.strip_prefix(*mode))
+        {
+            tail = next;
+        }
+        let mode_end = bytes.len() - tail.len();
+        if Self::EXIT_MODES.iter().any(|mode| mode.starts_with(tail)) {
+            return Ok(None);
+        }
+        let position = tail.strip_prefix(b"\x1b[").ok_or(())?;
         let Some(end) = position
             .iter()
             .position(|byte| !byte.is_ascii_digit() && *byte != b';')
@@ -1698,13 +1748,20 @@ impl ShellRepaint {
         let [b'H', after @ ..] = &position[end..] else {
             return Err(());
         };
-        if after.starts_with(SHOW_CURSOR) {
-            Ok(Some(bytes.len() - after.len()))
-        } else if SHOW_CURSOR.starts_with(after) {
-            Ok(None)
-        } else {
-            Err(())
+        const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
+        if !after.starts_with(SHOW_CURSOR) {
+            return if SHOW_CURSOR.starts_with(after) {
+                Ok(None)
+            } else {
+                Err(())
+            };
         }
+
+        // Keep the mode resets, but let the host's restored shell keep its reflowed cursor.
+        let length = bytes.len() - after.len();
+        bytes[..mode_start].fill(0);
+        bytes[mode_end..length].fill(0);
+        Ok(Some(length))
     }
 }
 
@@ -1750,22 +1807,32 @@ fn alternate_screen_repaint_keeps_shell_rows_above_the_inherited_cursor() {
 
 #[test]
 fn empty_alternate_screen_repaint_leaves_the_host_cursor_after_reflow() {
-    let mut repaint = ShellRepaint::Normal;
-    let mut parser = vt100::Parser::new(8, 30, 0);
-    parser.process(b"shell line one\r\nwrapped part\r\nshell line two\r\n\x1b[?1049h");
-    let bytes = b"\x1b[?1049l\x1b[?2004l\x1b]7501;state=clear\x1b\\\x1b[H\x1b[K\r\n\x1b[K\r\n\x1b[K\x1b[3;1H\x1b[?25hResume";
-    let mut buffer = Vec::new();
-    for chunk in bytes.chunks(2) {
-        buffer.extend_from_slice(chunk);
-        let ready = repaint.preserve(&mut buffer, 2);
-        parser.process(&buffer[..ready]);
-        buffer.drain(..ready);
+    for bytes in [
+        &b"\x1b[?1049l\x1b[?2004l\x1b]7501;state=clear\x1b\\\x1b[H\x1b[K\r\n\x1b[K\r\n\x1b[K\x1b[3;1H\x1b[?25hResume"[..],
+        &b"\x1b[?1049l\x1b[H\x1b[K\r\n\x1b[K\r\n\x1b[K\x1b[29C\x1b[?2004l\x1b]7501;state=clear\x1b\\\x1b[3;1H\x1b[?25hResume"[..],
+    ] {
+        for chunk_size in [1, 7, bytes.len()] {
+            let mut repaint = ShellRepaint::Normal;
+            let mut parser = vt100::Parser::new(8, 30, 0);
+            parser.process(b"shell line one\r\nwrapped part\r\nshell line two\r\n\x1b[?1049h");
+            let mut buffer = Vec::new();
+            let mut output = Vec::new();
+            for chunk in bytes.chunks(chunk_size) {
+                buffer.extend_from_slice(chunk);
+                let ready = repaint.preserve(&mut buffer, 2);
+                output.extend(buffer.drain(..ready));
+            }
+            assert!(buffer.is_empty());
+            for mode in ShellRepaint::EXIT_MODES {
+                assert!(output.windows(mode.len()).any(|window| window == mode));
+            }
+            parser.process(&output);
+            assert_eq!(
+                parser.screen().contents(),
+                "shell line one\nwrapped part\nshell line two\nResume"
+            );
+        }
     }
-    assert!(buffer.is_empty());
-    assert_eq!(
-        parser.screen().contents(),
-        "shell line one\nwrapped part\nshell line two\nResume"
-    );
 }
 
 #[test]
