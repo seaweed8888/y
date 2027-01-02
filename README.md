@@ -27,7 +27,7 @@ y codex
 .\out\YHook.exe run -- pwsh
 ```
 
-`y codex` starts with Y all enabled and passes `--no-daemon` to Codex so its server runs within the wrapped session. Use a Codex version that supports `--no-daemon`. In the wrapped terminal, submit `$y-to-all off` to return to manual approvals or `$y-to-all` to enable automatic approvals again. Either works on its own. With the [skills](#install-the-skills) installed, either also works alongside prompt text. Submit one Y permission command per prompt. Codex arguments follow `codex`, as in `y codex resume`. Codex app sessions use the app's approval controls.
+`y codex` starts with Y all enabled. Like plain `codex`, it uses Codex's background server if one is running. Add `--no-daemon` for a private server or `--remote <address>` for a remote one. In the wrapped terminal, submit `$y-to-all off` to return to manual approvals or `$y-to-all` to enable automatic approvals again. Either works on its own or alongside prompt text. Submit one Y permission command per prompt. Codex arguments follow `codex`, as in `y codex resume`. Codex app sessions use the app's approval controls.
 
 ### Change the Codex permission level
 
@@ -43,7 +43,7 @@ Submit one of these in the wrapped terminal from an empty prompt. Y passes the l
 | `$y-to-all` | Y answers approval prompts for you, which is the default in `y codex` |
 | `$y-to-all off` | You answer approval prompts yourself |
 
-Answer an open approval before you change the level. The level lasts for the session. Codex refuses a level that your organization disables and says so. Only the terminal accepts the level commands, so an agent cannot use Y to raise its own access. `$y-perms` is a skill, so install the skills first. It reports the level in effect for the turn that runs it. A named permission profile prints its own name, and any other combination prints as `Custom (sandbox, approval, reviewer)`.
+Answer an open approval before you change the level. The level lasts for the session. Codex refuses a level that your organization disables and says so. Only the terminal accepts the level commands, so an agent cannot use Y to raise its own access. `$y-perms` is a skill, so install the skills first. If it cannot find `y`, the background server started before you installed Y. Once its sessions are idle, run `codex app-server daemon restart` from a new terminal. It reports the level in effect for the turn that runs it. A named permission profile prints its own name, and any other combination prints as `Custom (sandbox, approval, reviewer)`.
 
 Levels and Y all are separate. With Y all on, Y still answers the approval prompts that Ask for approval and Read Only produce. Submit `$y-to-all off` to answer them yourself.
 
@@ -107,7 +107,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 Windows CI runs Cargo, Scoop, WinGet, and ZIP installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Before a tagged release can publish, every install channel must upgrade from the previous release, resolve the candidate version on PATH, launch with plain `y codex`, answer a one-time approval automatically, and log its source. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
 
-The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command to the real Codex terminal app with a local stand-in for the model. With Codex on PATH, run the same check with `cargo test --test skill_commands -- --include-ignored`. It confirms each level in Codex's status line and session log. It does not test a real model's replies or whether Codex's sandbox enforces the level.
+The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command to the real Codex terminal app with a local stand-in for the model. Each command runs on Codex's background server with colors and on a private server without them, because Codex draws its prompt differently in each. With Codex on PATH, run the same check with `cargo test --test skill_commands -- --include-ignored`. It confirms each level in Codex's status line and session log. It does not test a real model's replies or whether Codex's sandbox enforces the level.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1

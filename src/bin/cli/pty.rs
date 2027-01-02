@@ -368,7 +368,7 @@ fn win32_key_fields(bytes: &[u8]) -> Option<[&[u8]; 6]> {
 mod command_tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{Command, Input, LocalCommands, composer, hold, typed};
+    use super::{Command, Input, LocalCommands, composer, directive, hold, typed};
 
     #[derive(Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -479,11 +479,36 @@ mod command_tests {
             ("$y-read-only", None),
             ("› $y-read-only\r\n  and more\x1b[A", None),
             ("› $y-read-only\r\n\r\n› Ask Codex", None),
+            (
+                "────\r\n› $y-read-only\r\n────\r\n  status\x1b[2A",
+                Some(Command::Level(":read-only")),
+            ),
+            ("› $y-read-only\r\n────\r\n  status", None),
         ] {
             let mut parser = vt100::Parser::new(5, 60, 0);
             parser.process(rows.as_bytes());
             let command = composer(parser.screen()).and_then(|draft| Command::parse(&draft));
             assert_eq!(command, expected, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn reads_one_y_all_directive_in_a_longer_prompt() {
+        for (rows, expected) in [
+            ("› fix the tests $y-to-all", Some(true)),
+            ("› $y-to-all off, then stop", Some(false)),
+            ("› a long prompt that wraps $y-to-all\r\n  off", Some(false)),
+            ("› $y-to-all and $y-to-all off", None),
+            ("› try $y-to-all-extra", None),
+            (
+                "› 1. Yes, run\r\n  2. Always allow echo $y-to-all now",
+                None,
+            ),
+        ] {
+            let mut parser = vt100::Parser::new(5, 60, 0);
+            parser.process(rows.as_bytes());
+            let prompt = composer(parser.screen()).unwrap();
+            assert_eq!(directive(&prompt), expected, "{rows:?}");
         }
     }
 
@@ -586,14 +611,39 @@ fn hold(held: &mut String, text: &str) -> Option<String> {
     None
 }
 
-/// The prompt in a one-line Codex composer, which is where Codex keeps the cursor.
+/// The prompt in the Codex composer, which is where Codex keeps the cursor.
 fn composer(screen: &vt100::Screen) -> Option<String> {
-    let (row, _) = screen.cursor_position();
-    let mut rows = screen.rows(0, screen.size().1).skip(row.into());
-    let prompt = rows.next()?.trim().strip_prefix("› ")?.to_owned();
-    rows.next()
-        .is_none_or(|below| below.trim().is_empty())
-        .then_some(prompt)
+    let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
+    let cursor = usize::from(screen.cursor_position().0);
+    let start = rows[..=cursor]
+        .iter()
+        .rposition(|row| row.trim_start().starts_with("› "))?;
+    // Codex draws a rule around the composer in color terminals and leaves a blank row in others.
+    let draft: Vec<&str> = rows[start..]
+        .iter()
+        .map(|row| row.trim())
+        .take_while(|row| !row.trim_matches('─').is_empty())
+        .collect();
+    (start + draft.len() > cursor).then(|| draft.join(" ")["› ".len()..].to_owned())
+}
+
+/// The Y all setting in a prompt with other text. A prompt with more than one changes nothing.
+fn directive(prompt: &str) -> Option<bool> {
+    // Codex marks a menu choice like a prompt, and an agent can influence the text of a choice.
+    let numbered = |(number, _): (&str, &str)| number.parse::<u32>().is_ok();
+    if prompt.split_once(". ").is_some_and(numbered) {
+        return None;
+    }
+    let words: Vec<&str> = prompt
+        .split_whitespace()
+        .map(|word| word.trim_end_matches(['.', ',', ';', ':', '!', '?']))
+        .collect();
+    let mut found = (0..words.len()).filter(|&index| words[index].as_bytes() == TOGGLE);
+    let index = found.next()?;
+    found
+        .next()
+        .is_none()
+        .then(|| words.get(index + 1) != Some(&"off"))
 }
 
 /// Has Codex run its own /permissions command, so Codex checks and applies the level.
@@ -853,9 +903,8 @@ fn run(
                         }
                         continue;
                     }
-                    if win32_key(bytes).unwrap_or(bytes) == b"\r"
-                        && let Some(command) = draft.and_then(|draft| Command::parse(&draft))
-                    {
+                    let submitted = draft.filter(|_| win32_key(bytes).unwrap_or(bytes) == b"\r");
+                    if let Some(command) = submitted.as_deref().and_then(Command::parse) {
                         controls = LocalCommands::default();
                         let result = match command {
                             Command::All(armed) => {
@@ -869,6 +918,12 @@ fn run(
                             break;
                         }
                         continue;
+                    }
+                    // Codex's background server runs the skill without this wrapper's environment.
+                    if approval.is_none()
+                        && let Some(armed) = submitted.as_deref().and_then(directive)
+                    {
+                        input.lock().unwrap().arm(armed);
                     }
                 }
                 let mut input = input.lock().unwrap();

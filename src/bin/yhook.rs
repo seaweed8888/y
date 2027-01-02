@@ -27,13 +27,6 @@ fn main() -> ExitCode {
             if args.get(1).is_some_and(|arg| arg == "--to-all") {
                 args.remove(1);
             }
-            if !args[1..]
-                .iter()
-                .take_while(|arg| *arg != "--")
-                .any(|arg| arg == "--no-daemon")
-            {
-                args.insert(1, "--no-daemon".into());
-            }
             pty::launch(&args, None, true)
         }
         Some("to-all" | "$y-to-all") => {

@@ -6,7 +6,7 @@ Y runs terminal programs in a pseudoterminal (PTY). On Windows, it also provides
 
 | Command | Behavior |
 | --- | --- |
-| `y codex [<args>...]` | Starts with Y all on and passes `--no-daemon` so Codex runs its server inside the wrapped session. Y uses the current working directory and forwards arguments such as `resume` and `--version`. |
+| `y codex [<args>...]` | Starts with Y all on. Codex uses its background server if one is running, as plain `codex` does. Y uses the current working directory and forwards every argument, such as `resume`, `--remote <address>`, or `--no-daemon` for a private server. |
 | `y codex --to-all [<args>...]` | Explicit spelling of the same startup behavior. `--to-all` goes immediately after `codex`. |
 | `y run -- <program> [<args>...]` | Wraps another terminal program. The child sees a PTY, receives terminal input, and writes terminal output through Y. |
 | `y run --yes-prompt "Continue? [y/N]" -- <program> [<args>...]` | Registers one final visible line for Y all. The text must end in `[y/N]` or `[Y/n]`. Once armed, Y sends `y` followed by Enter when that line matches. |
@@ -19,10 +19,10 @@ Y forwards screen redraws, tracks terminal size, and returns the child's exit co
 
 ### Turning Y all on and off
 
-- Inside wrapped Codex, submit `$y-to-all` to turn on Y all, or `$y-to-all off` to turn it off. When you submit it alone, Y handles it in the terminal. Alongside prompt text, it works when the `y-to-all` skill is installed. In terminals that send plain text instead of Windows key events, Y removes the directive and passes the rest to Codex, and `$y-to-all then ...` also works.
+- Inside wrapped Codex, submit `$y-to-all` to turn on Y all, or `$y-to-all off` to turn it off. Y applies it when you press Enter, alone or alongside prompt text. Y reads the prompt from the screen, so submit the directive alone if the prompt has blank lines. In terminals that send plain text instead of Windows key events, Y also removes the directive before passing the rest to Codex.
 - With an approval open, Y holds a typed command until Enter, so its letters cannot answer the menu. `$y-to-all` and `$y-to-all off` then take effect. Esc or Ctrl+C discards the held text.
 - Submit one directive at a time. Repeated or conflicting directives in one prompt are rejected and leave the current setting in place.
-- A child process can use the executable named in `Y_PTY_CLI`. In PowerShell use `& $env:Y_PTY_CLI to-all` or `& $env:Y_PTY_CLI to-all off`. The wrapper supplies the matching `Y_PTY_CONTROL` endpoint. Each endpoint belongs to one running wrapper.
+- A child process can use the executable named in `Y_PTY_CLI`. In PowerShell use `& $env:Y_PTY_CLI to-all` or `& $env:Y_PTY_CLI to-all off`. The wrapper supplies the matching `Y_PTY_CONTROL` endpoint. Each endpoint belongs to one running wrapper. Commands that Codex runs on its background server do not receive these variables, so only the terminal can change Y all there.
 - For a Codex app session, use the app's approval controls. Closing the wrapped session ends its Y all setting.
 
 ### Changing the Codex permission level
@@ -38,7 +38,7 @@ Y forwards screen redraws, tracks terminal size, and returns the child's exit co
 - Codex checks and applies the level. It asks for confirmation before Full Access and refuses a level that your organization disables. The level lasts for the session.
 - With an approval open, Y rejects a level command with "Answer the open request first."
 - Only keyboard input to the wrapped terminal can change the level. The level skills tell the agent not to change permissions itself.
-- `$y-perms` is a skill that runs `y perms`. A named permission profile prints its own name. Other combinations print as `Custom (sandbox, approval, reviewer)`.
+- `$y-perms` is a skill that runs `y perms`, so `y` must be on the PATH of the server that runs it. A background server keeps the PATH it started with. A named permission profile prints its own name. Other combinations print as `Custom (sandbox, approval, reviewer)`.
 - Levels and Y all are separate. With Y all on, Y still answers the approval prompts that a level produces.
 
 ### Approval behavior
@@ -92,6 +92,6 @@ Hooks and the desktop app use local Windows IPC within the same user account and
 | `cargo fmt --all -- --check` and `cargo test --locked` | Formatting, prompt parsing, inline directives, terminal output handling, hook protocol, and session state. |
 | `tests\wrapper-cli.ps1 -Installer Build` | Local Windows ConPTY launch, startup Y all, in-session control, approval menu types and reasons, redraws, exact line matching, redirected input EOF, and child exit status. Use `-Cli` for a separate build path. |
 | `tests\wrapper-cli.ps1 -Installer Cargo`, `Scoop`, `WinGet`, or `ZIP` | Candidate version on PATH, plain `y codex` launch, and a one-time approval with an `automatic` log entry. Add `-UpgradeFrom <version>` to start from the previous release, as the release workflow does. Scoop, WinGet, and ZIP upgrades need that release's files in `out\previous-release`. Scoop, WinGet, and ZIP runs change the user PATH or installed packages while they run. |
-| `cargo test --test skill_commands -- --include-ignored` | Every `$y-*` command in the real Codex terminal app with a stand-in model. Needs Codex on PATH. Checks the status line and recorded level, not sandbox enforcement or a real model's replies. |
+| `cargo test --test skill_commands -- --include-ignored` | Every `$y-*` command in the real Codex terminal app with a stand-in model, on Codex's background server with colors and on a private server without them. Needs Codex on PATH. Checks the status line and recorded level, not sandbox enforcement or a real model's replies. |
 | `tests\setup-cli.ps1` | Managed hook setup and removal with isolated agent settings. |
 | `tests\windows-smoke.ps1` | Tray and popup behavior on an interactive Windows desktop, including CLI and dashboard Y all, decisions, replies, filtering, Repeat Y, and pause. |

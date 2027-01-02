@@ -5,6 +5,7 @@
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
+    iter,
     net::{TcpListener, TcpStream},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -30,7 +31,10 @@ struct Codex {
 }
 
 impl Codex {
-    fn start(name: &str) -> Self {
+    /// Starts on Codex's background server with colors, or on a private server without them.
+    /// Codex draws its composer differently with colors. Only a private server inherits Y's
+    /// environment.
+    fn start(name: &str, background: bool) -> Self {
         let model = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = model.local_addr().unwrap().port();
         let (sender, outputs) = mpsc::channel();
@@ -42,7 +46,12 @@ impl Codex {
         });
 
         let home = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("codex-{name}-{}", std::process::id()));
+            // The server's socket path must stay under 108 characters.
+            .join(format!(
+                "{name}-{}-{}",
+                std::process::id(),
+                u8::from(background)
+            ));
         let workspace = home.join("workspace");
         for skill in fs::read_dir(SKILLS).unwrap() {
             let skill = skill.unwrap();
@@ -65,23 +74,26 @@ impl Codex {
         // this folder and skips the Microsoft Store PowerShell, which it cannot start.
         let path = env::var("PATH").unwrap();
         let folders = path.split(';').filter(|dir| !dir.contains("WindowsApps"));
-        let path = folders.collect::<Vec<_>>().join(";");
+        let y = Path::new(env!("CARGO_BIN_EXE_y")).parent().unwrap();
+        let path = iter::once(y.to_str().unwrap())
+            .chain(folders)
+            .collect::<Vec<_>>()
+            .join(";");
         let shim = format!(
             "@echo off\r\nset \"PATH={path}\"\r\nset \"TEMP={0}\"\r\nset \"TMP={0}\"\r\ncodex %*\r\n",
             workspace.display()
         );
         fs::write(home.join("codex.cmd"), shim).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_y"));
-        for (variable, _) in env::vars_os() {
-            let variable_name = variable.to_string_lossy().to_uppercase();
-            if variable_name.starts_with("CODEX_") || variable_name.starts_with("Y_") {
-                command.env_remove(variable);
-            }
+        let mut command = command(Path::new(env!("CARGO_BIN_EXE_y")), &home);
+        command.arg("codex");
+        if background {
+            assert!(server(&home, "start"), "Could not start the Codex server");
+            command.env("COLORTERM", "truecolor").env_remove("NO_COLOR");
+        } else {
+            command.arg("--no-daemon").env("NO_COLOR", "1");
         }
         let mut child = command
-            .arg("codex")
             .current_dir(workspace)
-            .env("CODEX_HOME", &home)
             .env("PATH", format!("{};{path}", home.display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -214,10 +226,48 @@ impl Codex {
     }
 }
 
+fn command(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (variable, _) in env::vars_os() {
+        let name = variable.to_string_lossy().to_uppercase();
+        if name.starts_with("CODEX_") || name.starts_with("Y_") {
+            command.env_remove(variable);
+        }
+    }
+    command.env("CODEX_HOME", home);
+    command
+}
+
+/// Controls the background server for one test home.
+fn server(home: &Path, action: &str) -> bool {
+    command(&home.join("codex.cmd"), home)
+        .args(["app-server", "daemon", action])
+        .env("TEST_SERVER", "background")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Runs a check on each server.
+fn on_each_server(name: &str, check: impl Fn(&mut Codex)) {
+    for background in [true, false] {
+        check(&mut Codex::start(name, background));
+    }
+}
+
 impl Drop for Codex {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // Stopping the server leaves its updater, which keeps the test's output open.
+        let updater = self.home.join("app-server-daemon/daemon-updater.pid");
+        if let Ok(updater) = fs::read_to_string(updater) {
+            let updater: Value = serde_json::from_str(&updater).unwrap_or_default();
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &updater["pid"].to_string()])
+                .output();
+            server(&self.home, "stop");
+        }
         let _ = fs::remove_dir_all(&self.home);
     }
 }
@@ -291,44 +341,59 @@ fn answer(mut stream: TcpStream, outputs: &mpsc::Sender<String>) {
 #[ignore = "needs Codex"]
 fn y_ask_for_approval() {
     // Codex starts a trusted project in this level, so leave it first.
-    let mut codex = Codex::start("ask-for-approval");
-    codex.select("$y-read-only", "Read Only");
-    codex.select("$y-ask-for-approval", "Ask for approval");
+    on_each_server("ask-for-approval", |codex| {
+        codex.select("$y-read-only", "Read Only");
+        codex.select("$y-ask-for-approval", "Ask for approval");
+    });
 }
 
 #[test]
 #[ignore = "needs Codex"]
 fn y_approve_for_me() {
-    Codex::start("approve-for-me").select("$y-approve-for-me", "Approve for me");
+    on_each_server("approve-for-me", |codex| {
+        codex.select("$y-approve-for-me", "Approve for me");
+    });
 }
 
 #[test]
 #[ignore = "needs Codex"]
 fn y_full_access() {
-    Codex::start("full-access").select("$y-full-access", "Full Access");
+    on_each_server("full-access", |codex| {
+        codex.select("$y-full-access", "Full Access");
+    });
 }
 
 #[test]
 #[ignore = "needs Codex"]
 fn y_read_only() {
-    let mut codex = Codex::start("read-only");
-    codex.submit("$y-read-on");
-    codex.submit_completed();
-    codex.check("Read Only");
+    on_each_server("read-only", |codex| {
+        codex.submit("$y-read-on");
+        codex.submit_completed();
+        codex.check("Read Only");
+    });
 }
 
 #[test]
 #[ignore = "needs Codex"]
 fn y_perms() {
-    assert_eq!(Codex::start("perms").perms(), "Ask for approval\n");
+    for (background, server) in [(true, "background\n"), (false, "\n")] {
+        let mut codex = Codex::start("perms", background);
+        assert_eq!(codex.perms(), "Ask for approval\n");
+        // Confirm which server ran the command. Codex can fall back to a private one.
+        codex.submit("Run `Write-Output \"$env:TEST_SERVER\"`");
+        assert_eq!(codex.output(), server);
+    }
 }
 
 #[test]
 #[ignore = "needs Codex"]
 fn y_to_all() {
+    on_each_server("to-all", check_y_to_all);
+}
+
+fn check_y_to_all(codex: &mut Codex) {
     let prompt = "Run `Write-Output needs-approval`";
     let question = "Would you like to run the following command?";
-    let mut codex = Codex::start("to-all");
     codex.submit("$y-to-all off");
     codex.submit(prompt);
     codex.see(question);
@@ -349,9 +414,16 @@ fn y_to_all() {
     codex.type_keys("$y-to-all\r");
     assert_eq!(codex.output(), "needs-approval\n");
 
-    // Alongside other text, the skill runs the same command from Codex's shell.
-    codex.submit("Run `& $env:Y_PTY_CLI to-all off`");
-    assert_eq!(codex.output(), "Y all is off for this PTY session.\n");
+    // Alongside other text, Y applies the command when the user submits the prompt.
+    codex.submit("Carry on $y-to-all off please");
+    codex.output();
+    codex.submit(prompt);
+    codex.see(question);
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        codex.shows(question),
+        "Y approved after a prompt turned it off"
+    );
 }
 
 #[test]

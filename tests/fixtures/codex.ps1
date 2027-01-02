@@ -7,8 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if (!$env:Y_PTY_CLI -or !$env:Y_PTY_CONTROL) { throw 'Codex did not receive the Y wrapper environment.' }
-if ($Scenario -notin @('line', 'paint') -and $env:Y_TEST_NO_DAEMON -ne '1') {
-    throw 'y codex did not pass --no-daemon.'
+if ($Scenario -eq 'launch' -and $env:Y_TEST_NO_DAEMON) {
+    throw 'Plain y codex must let Codex use its background server.'
 }
 
 function Show-Prompt([string[]]$Lines) {
