@@ -27,31 +27,73 @@ const IDLE_TICK: Duration = Duration::from_millis(100);
 const STARTUP: Duration = Duration::from_millis(500);
 const LEVEL_TIMEOUT: Duration = Duration::from_secs(5);
 const TOGGLE: &[u8] = b"$y-to-all";
-/// The prompts that Y handles itself. Levels name the Codex permission profile to select.
-const COMMANDS: [(&str, Command); 6] = [
-    ("$y-to-all", Command::All(true)),
-    ("$y-to-all off", Command::All(false)),
-    ("$y-ask-for-approval", Command::Level(":ask-for-approval")),
-    ("$y-approve-for-me", Command::Level(":approve-for-me")),
-    ("$y-full-access", Command::Level(":danger-full-access")),
-    ("$y-read-only", Command::Level(":read-only")),
+/// The level commands, with the Codex permission profile and Claude Code mode that each selects.
+const LEVELS: [(&str, Option<&str>, &str); 5] = [
+    (
+        "y-ask-for-approval",
+        Some(":ask-for-approval"),
+        "manual mode",
+    ),
+    ("y-accept-edits", None, "accept edits"),
+    ("y-approve-for-me", Some(":approve-for-me"), "auto mode"),
+    ("y-full-access", Some(":danger-full-access"), BYPASS),
+    ("y-read-only", Some(":read-only"), "plan mode"),
 ];
+/// The modes as Claude Code names them in its status line.
+const CLAUDE_MODES: [&str; 6] = [
+    "manual mode",
+    "accept edits",
+    "plan mode",
+    "auto mode",
+    "don't ask",
+    BYPASS,
+];
+const BYPASS: &str = "bypass permissions";
+/// Claude Code ignores keys while a prompt opens, and can show the same prompt twice in a row.
+const CLAUDE_RETRY: Duration = Duration::from_secs(1);
+const SHIFT_TAB: &[u8] = b"\x1b[Z";
 const CLEAR_LINE: &[u8] = b"\x15";
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Agent {
+    Codex,
+    Claude,
+}
+
+/// The prompts that Y handles itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
     All(bool),
-    Level(&'static str),
+    /// Submits this Codex permission profile.
+    Profile(&'static str),
+    /// Selects this Claude Code permission mode.
+    Mode(&'static str),
+    /// Runs the y-perms skill, which Claude Code starts with a slash.
+    ClaudePerms,
 }
 
 impl Command {
-    fn parse(prompt: &str) -> Option<Self> {
-        COMMANDS
-            .iter()
-            .find(|(name, _)| *name == prompt.trim())
-            .map(|&(_, command)| command)
+    fn parse(prompt: &str, agent: Agent) -> Option<Self> {
+        let prompt = prompt.trim();
+        let claude = agent == Agent::Claude;
+        let name = prompt
+            .strip_prefix('$')
+            .or_else(|| prompt.strip_prefix('/').filter(|_| claude))?;
+        match name {
+            "y-to-all" => Some(Self::All(true)),
+            "y-to-all off" => Some(Self::All(false)),
+            "y-perms" if claude && prompt.starts_with('$') => Some(Self::ClaudePerms),
+            _ => {
+                let (_, profile, mode) = LEVELS.iter().find(|(level, ..)| *level == name)?;
+                if claude {
+                    Some(Self::Mode(mode))
+                } else {
+                    profile.map(Self::Profile)
+                }
+            }
+        }
     }
 }
 
@@ -313,6 +355,7 @@ impl LocalCommands {
 fn recognizes_unmodified_windows_approval_keys() {
     assert_eq!(win32_key(b"\x1b[13;28;13;1;288;1_"), Some(&b"\r"[..]));
     assert_eq!(win32_key(b"\x1b[89;21;121;1;0;1_"), Some(&b"y"[..]));
+    assert_eq!(win32_key(b"\x1b[49;2;49;1;0;1_"), Some(&b"1"[..]));
     assert!(win32_key(b"\x1b[13;28;13;0;288;1_").is_none());
     assert!(win32_key(b"\x1b[13;28;13;1;8;1_").is_none());
     assert_eq!(
@@ -344,6 +387,7 @@ fn win32_key(bytes: &[u8]) -> Option<&'static [u8]> {
     match (key, character) {
         (b"13", b"0" | b"13") => Some(&b"\r"[..]),
         (b"89", b"121") => Some(b"y"),
+        (b"49" | b"97", b"49") => Some(b"1"),
         _ => None,
     }
 }
@@ -368,7 +412,10 @@ fn win32_key_fields(bytes: &[u8]) -> Option<[&[u8]; 6]> {
 mod command_tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{Command, Input, LocalCommands, composer, directive, hold, typed};
+    use super::{
+        Agent, Command, Input, LocalCommands, claude_mode, composer, directive, hold,
+        split_reports, typed,
+    };
 
     #[derive(Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -472,24 +519,70 @@ mod command_tests {
     #[test]
     fn reads_a_command_only_when_it_is_the_whole_prompt() {
         for (rows, expected) in [
-            ("› $y-read-only ", Some(Command::Level(":read-only"))),
+            ("› $y-read-only ", Some(Command::Profile(":read-only"))),
             ("› $y-to-all off", Some(Command::All(false))),
             ("› $y-read-only please", None),
             ("› $y-perms", None),
+            ("› $y-accept-edits", None),
+            ("› /y-read-only", None),
             ("$y-read-only", None),
             ("› $y-read-only\r\n  and more\x1b[A", None),
             ("› $y-read-only\r\n\r\n› Ask Codex", None),
             (
                 "────\r\n› $y-read-only\r\n────\r\n  status\x1b[2A",
-                Some(Command::Level(":read-only")),
+                Some(Command::Profile(":read-only")),
             ),
             ("› $y-read-only\r\n────\r\n  status", None),
         ] {
             let mut parser = vt100::Parser::new(5, 60, 0);
             parser.process(rows.as_bytes());
-            let command = composer(parser.screen()).and_then(|draft| Command::parse(&draft));
+            let command = composer(parser.screen(), Agent::Codex)
+                .and_then(|draft| Command::parse(&draft, Agent::Codex));
             assert_eq!(command, expected, "{rows:?}");
         }
+    }
+
+    #[test]
+    fn reads_the_claude_composer_and_mode_between_its_rules() {
+        let rule = "─".repeat(60);
+        for (draft, expected) in [
+            ("❯\u{a0}$y-read-only", Some(Command::Mode("plan mode"))),
+            ("❯ /y-accept-edits ", Some(Command::Mode("accept edits"))),
+            ("❯ /y-to-all off", Some(Command::All(false))),
+            ("❯ $y-perms", Some(Command::ClaudePerms)),
+            ("❯ /y-perms", None),
+            ("❯ $y-read-only please", None),
+            ("❯ $y-read-only\r\n  and more", None),
+            ("! $y-read-only", None),
+        ] {
+            let mut parser = vt100::Parser::new(12, 60, 0);
+            // Earlier prompts have the same marker, and a session name sits in the upper rule.
+            let screen = format!(
+                "❯ $y-full-access\r\n\r\n● Done.\r\n{} name ─\r\n{draft}\r\n{rule}\r\n  status\r\n  ⏵⏵ auto mode on",
+                "─".repeat(53)
+            );
+            parser.process(screen.as_bytes());
+            let command = composer(parser.screen(), Agent::Claude)
+                .and_then(|draft| Command::parse(&draft, Agent::Claude));
+            assert_eq!(command, expected, "{draft:?}");
+            assert_eq!(claude_mode(parser.screen()), Some("auto mode"));
+        }
+
+        // A dialog replaces the composer and has one rule above it.
+        let mut parser = vt100::Parser::new(12, 60, 0);
+        parser.process(
+            format!("❯ $y-full-access\r\n{rule}\r\n Bash command\r\n ❯ 1. Yes").as_bytes(),
+        );
+        assert_eq!(composer(parser.screen(), Agent::Claude), None);
+        assert_eq!(claude_mode(parser.screen()), None);
+    }
+
+    #[test]
+    fn separates_mouse_and_focus_reports_from_keys() {
+        let (reports, keys) =
+            split_reports(b"\x1b[I\x1b[<35;10;5M$y\x1b[<0;1;2m\x1b[A\x1b[O\x1b[<x");
+        assert_eq!(reports, b"\x1b[I\x1b[<35;10;5M\x1b[<0;1;2m\x1b[O");
+        assert_eq!(keys, b"$y\x1b[A\x1b[<x");
     }
 
     #[test]
@@ -507,9 +600,10 @@ mod command_tests {
         ] {
             let mut parser = vt100::Parser::new(5, 60, 0);
             parser.process(rows.as_bytes());
-            let prompt = composer(parser.screen()).unwrap();
+            let prompt = composer(parser.screen(), Agent::Codex).unwrap();
             assert_eq!(directive(&prompt), expected, "{rows:?}");
         }
+        assert_eq!(directive("/y-to-all off then stop"), Some(false));
     }
 
     #[test]
@@ -611,9 +705,38 @@ fn hold(held: &mut String, text: &str) -> Option<String> {
     None
 }
 
-/// The prompt in the Codex composer, which is where Codex keeps the cursor.
-fn composer(screen: &vt100::Screen) -> Option<String> {
+/// Splits the mouse and focus reports that an agent turns on from the keys the user presses.
+fn split_reports(mut bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut reports, mut keys) = (Vec::new(), Vec::new());
+    while !bytes.is_empty() {
+        let length = if bytes.starts_with(b"\x1b[I") || bytes.starts_with(b"\x1b[O") {
+            3
+        } else {
+            bytes.strip_prefix(b"\x1b[<").map_or(0, |report| {
+                report
+                    .iter()
+                    .position(|byte| !byte.is_ascii_digit() && *byte != b';')
+                    .filter(|&end| matches!(report[end], b'M' | b'm'))
+                    .map_or(0, |end| end + 4)
+            })
+        };
+        let target = if length > 0 { &mut reports } else { &mut keys };
+        let (next, rest) = bytes.split_at(length.max(1));
+        target.extend_from_slice(next);
+        bytes = rest;
+    }
+    (reports, keys)
+}
+
+/// The prompt in the agent's composer.
+fn composer(screen: &vt100::Screen, agent: Agent) -> Option<String> {
     let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
+    if agent == Agent::Claude {
+        let (top, bottom) = claude_composer(&rows)?;
+        let draft: Vec<&str> = rows[top + 1..bottom].iter().map(|row| row.trim()).collect();
+        return Some(draft.join(" ").strip_prefix('❯')?.trim().to_owned());
+    }
+    // Codex keeps the cursor in its composer.
     let cursor = usize::from(screen.cursor_position().0);
     let start = rows[..=cursor]
         .iter()
@@ -627,6 +750,29 @@ fn composer(screen: &vt100::Screen) -> Option<String> {
     (start + draft.len() > cursor).then(|| draft.join(" ")["› ".len()..].to_owned())
 }
 
+/// The rules around the Claude Code composer. Claude Code indents what an agent prints, so a rule
+/// at the left edge is its own. A dialog replaces the composer and has only the upper rule.
+fn claude_composer(rows: &[String]) -> Option<(usize, usize)> {
+    let rule = |row: &String| row.starts_with("──");
+    let bottom = rows.iter().rposition(rule)?;
+    let top = rows[..bottom].iter().rposition(rule)?;
+    Some((top, bottom))
+}
+
+/// The status lines below the Claude Code composer.
+fn claude_status(screen: &vt100::Screen) -> Option<String> {
+    let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
+    let (_, bottom) = claude_composer(&rows)?;
+    Some(rows[bottom + 1..].join("\n"))
+}
+
+fn claude_mode(screen: &vt100::Screen) -> Option<&'static str> {
+    let status = claude_status(screen)?;
+    CLAUDE_MODES
+        .into_iter()
+        .find(|mode| status.contains(&format!("{mode} on")))
+}
+
 /// The Y all setting in a prompt with other text. A prompt with more than one changes nothing.
 fn directive(prompt: &str) -> Option<bool> {
     // Codex marks a menu choice like a prompt, and an agent can influence the text of a choice.
@@ -638,7 +784,8 @@ fn directive(prompt: &str) -> Option<bool> {
         .split_whitespace()
         .map(|word| word.trim_end_matches(['.', ',', ';', ':', '!', '?']))
         .collect();
-    let mut found = (0..words.len()).filter(|&index| words[index].as_bytes() == TOGGLE);
+    let mut found = (0..words.len())
+        .filter(|&index| words[index].as_bytes() == TOGGLE || words[index] == "/y-to-all");
     let index = found.next()?;
     found
         .next()
@@ -646,28 +793,86 @@ fn directive(prompt: &str) -> Option<bool> {
         .then(|| words.get(index + 1) != Some(&"off"))
 }
 
-/// Has Codex run its own /permissions command, so Codex checks and applies the level.
-fn select_level(profile: &str, input: &Mutex<Input>, display: &Mutex<Display>) -> io::Result<()> {
-    let command = format!("/permissions {profile}");
-    let replacement = [CLEAR_LINE, PASTE_START, command.as_bytes(), PASTE_END].concat();
-    input.lock().unwrap().write(&replacement)?;
-    let sent = Instant::now();
-    // Enter could send a draft or accept a menu choice. Wait until the composer holds only this.
-    while composer(display.lock().unwrap().parser.screen()).as_ref() != Some(&command) {
-        if sent.elapsed() > LEVEL_TIMEOUT {
-            notify("Y: Permission level not changed. Submit the command from an empty prompt.");
-            return Ok(());
+/// Waits for the screen to reach a state. Returns false if that takes too long.
+fn wait_for(display: &Mutex<Display>, reached: impl Fn(&vt100::Screen) -> bool) -> bool {
+    let started = Instant::now();
+    while !reached(display.lock().unwrap().parser.screen()) {
+        if started.elapsed() > LEVEL_TIMEOUT {
+            return false;
         }
         thread::sleep(TICK);
     }
-    input.lock().unwrap().write(b"\r")
+    true
+}
+
+/// Replaces the submitted prompt with one of the agent's own commands and submits that.
+fn submit(
+    command: &str,
+    agent: Agent,
+    input: &Mutex<Input>,
+    display: &Mutex<Display>,
+) -> io::Result<()> {
+    let replacement = [CLEAR_LINE, PASTE_START, command.as_bytes(), PASTE_END].concat();
+    input.lock().unwrap().write(&replacement)?;
+    // Enter could send a draft or accept a menu choice. Wait until the composer holds only this.
+    if wait_for(display, |screen| {
+        composer(screen, agent).as_deref() == Some(command)
+    }) {
+        input.lock().unwrap().write(b"\r")
+    } else {
+        notify("Y: Nothing changed. Submit the command from an empty prompt.");
+        Ok(())
+    }
+}
+
+/// Presses Shift+Tab until Claude Code shows the mode. Claude Code has no command that sets one.
+fn select_mode(mode: &str, input: &Mutex<Input>, display: &Mutex<Display>) -> io::Result<()> {
+    // The keys pass through other modes, which could approve a request from a running turn.
+    let (command, status) = {
+        let frame = display.lock().unwrap();
+        let screen = frame.parser.screen();
+        (composer(screen, Agent::Claude), claude_status(screen))
+    };
+    if status.is_some_and(|status| status.contains("esc to interrupt")) {
+        notify("Y: Wait for Claude to finish, then change the level.");
+        return Ok(());
+    }
+    input.lock().unwrap().write(CLEAR_LINE)?;
+    let mut changed = wait_for(display, |screen| composer(screen, Agent::Claude) != command);
+    let mut seen = Vec::new();
+    while changed {
+        let Some(current) = claude_mode(display.lock().unwrap().parser.screen()) else {
+            break;
+        };
+        if current == mode {
+            return Ok(());
+        }
+        if seen.contains(&current) {
+            let hint = if mode == BYPASS {
+                " Start it with --allow-dangerously-skip-permissions."
+            } else {
+                ""
+            };
+            notify(&format!(
+                "Y: Claude Code does not offer {mode} here, so it is in {current}.{hint}"
+            ));
+            return Ok(());
+        }
+        seen.push(current);
+        input.lock().unwrap().write(SHIFT_TAB)?;
+        changed = wait_for(display, |screen| {
+            claude_mode(screen).is_some_and(|mode| mode != current)
+        });
+    }
+    notify("Y: Could not read Claude Code's permission mode. Press Shift+Tab to change it.");
+    Ok(())
 }
 
 fn notify(notice: &str) {
     let stderr = io::stderr();
     if stderr.is_terminal() {
         set_terminal_title(notice);
-        // Notify the terminal without moving Codex's cursor or printing into the composer.
+        // Notify the terminal without moving the agent's cursor or printing into the composer.
         let notification = format!("\x1b]9;{notice}\x07");
         let _ = stderr.lock().write_all(notification.as_bytes());
     } else {
@@ -822,6 +1027,15 @@ fn run(
     command.cwd(env::current_dir()?);
     command.env(CONTROL, endpoint);
     command.env(CLI, env::current_exe()?);
+    let agent = match args.first().and_then(|program| program.to_str()) {
+        Some("codex") => Some(Agent::Codex),
+        Some("claude") => Some(Agent::Claude),
+        _ => None,
+    };
+    if agent == Some(Agent::Claude) {
+        // A Codex shell passes this on, and y perms would then report that Codex session.
+        command.env_remove("CODEX_THREAD_ID");
+    }
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
 
@@ -848,8 +1062,7 @@ fn run(
     {
         let input = Arc::clone(&input);
         let display = Arc::clone(&display);
-        let codex = args.first().is_some_and(|program| program == "codex");
-        let send_eof = !codex && yes_prompt.is_none() && !io::stdin().is_terminal();
+        let send_eof = agent.is_none() && yes_prompt.is_none() && !io::stdin().is_terminal();
         thread::spawn(move || {
             let mut stdin = io::stdin().lock();
             let mut buffer = [0u8; 4096];
@@ -884,19 +1097,33 @@ fn run(
                 {
                     at_line_start = byte == b'\r';
                 }
-                let bytes = &buffer[..count];
+                let mut bytes = &buffer[..count];
+                let (reports, keys) = split_reports(bytes);
+                if agent.is_some() && !reports.is_empty() {
+                    // Moving the mouse must not count as an answer or discard a held command.
+                    if input.lock().unwrap().write(&reports).is_err() {
+                        break;
+                    }
+                    if keys.is_empty() {
+                        continue;
+                    }
+                    bytes = &keys;
+                }
                 input.lock().unwrap().manual_at = Some(Instant::now());
-                if codex {
+                if let Some(agent) = agent {
                     let text = typed(bytes);
                     let (draft, approval) = {
                         let frame = display.lock().unwrap();
                         let screen = frame.parser.screen();
-                        (composer(screen), prompt::recognize(screen, None))
+                        (composer(screen, agent), prompt::recognize(screen, None))
                     };
                     // An open approval reads letters as shortcuts, so the y in $y would accept it.
-                    let holding = !held.is_empty() || approval.is_some() && text.starts_with('$');
+                    let starts =
+                        text.starts_with('$') || agent == Agent::Claude && text.starts_with('/');
+                    let holding = !held.is_empty() || approval.is_some() && starts;
                     if holding && !text.is_empty() {
-                        match hold(&mut held, &text).map(|command| Command::parse(&command)) {
+                        match hold(&mut held, &text).map(|command| Command::parse(&command, agent))
+                        {
                             Some(Some(Command::All(armed))) => input.lock().unwrap().arm(armed),
                             Some(_) => notify("Y: Answer the open request first."),
                             None => {}
@@ -904,7 +1131,10 @@ fn run(
                         continue;
                     }
                     let submitted = draft.filter(|_| win32_key(bytes).unwrap_or(bytes) == b"\r");
-                    if let Some(command) = submitted.as_deref().and_then(Command::parse) {
+                    let command = submitted
+                        .as_deref()
+                        .and_then(|prompt| Command::parse(prompt, agent));
+                    if let Some(command) = command {
                         controls = LocalCommands::default();
                         let result = match command {
                             Command::All(armed) => {
@@ -912,7 +1142,13 @@ fn run(
                                 input.arm(armed);
                                 input.write(CLEAR_LINE)
                             }
-                            Command::Level(profile) => select_level(profile, &input, &display),
+                            Command::Profile(profile) => {
+                                // Codex checks and applies the level in its own command.
+                                let command = format!("/permissions {profile}");
+                                submit(&command, agent, &input, &display)
+                            }
+                            Command::Mode(mode) => select_mode(mode, &input, &display),
+                            Command::ClaudePerms => submit("/y-perms", agent, &input, &display),
                         };
                         if result.is_err() {
                             break;
@@ -927,14 +1163,14 @@ fn run(
                     }
                 }
                 let mut input = input.lock().unwrap();
-                let manual_approval = codex
+                let manual_approval = agent.is_some()
                     && input.approval_log.is_some()
                     && !input.command_pending
                     && prompt::manual_approval(
                         display.lock().unwrap().parser.screen(),
                         win32_key(bytes).unwrap_or(bytes),
                     );
-                let result = if codex {
+                let result = if agent.is_some() {
                     controls.forward(&mut input, bytes)
                 } else {
                     input.write(bytes)
@@ -1020,14 +1256,18 @@ fn run(
                 {
                     match candidate {
                         Some((key, reply)) => {
-                            let eligible = last_sent.as_ref().is_none_or(|(previous, screen)| {
-                                previous != key || *screen != cleared
-                            });
+                            let eligible =
+                                last_sent.as_ref().is_none_or(|(previous, screen, at)| {
+                                    previous != key
+                                        || *screen != cleared
+                                        || agent == Some(Agent::Claude)
+                                            && Instant::elapsed(at) >= CLAUDE_RETRY
+                                });
                             if eligible
                                 && input.manual_at.is_none_or(|at| at < *since)
                                 && input.write(reply).is_ok()
                             {
-                                last_sent = Some((key.clone(), cleared));
+                                last_sent = Some((key.clone(), cleared, Instant::now()));
                                 input.log_approval("automatic");
                             }
                         }

@@ -23,7 +23,7 @@ fn main() -> ExitCode {
             }
         },
         Some("run") => pty::run_cli(&args[1..]),
-        Some("codex") if !legacy_codex_hook(&args) => {
+        Some("codex" | "claude") if !hook_call(&args) => {
             if args.get(1).is_some_and(|arg| arg == "--to-all") {
                 args.remove(1);
             }
@@ -61,8 +61,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn legacy_codex_hook(args: &[OsString]) -> bool {
-    // Previous Windows setups call YHook.exe with a single codex argument and JSON on stdin.
+fn hook_call(args: &[OsString]) -> bool {
+    // Hooks call YHook.exe with only the agent's name and send JSON on stdin.
     cfg!(windows)
         && args.len() == 1
         && !std::io::stdin().is_terminal()
@@ -140,7 +140,7 @@ fn native(args: &[OsString]) -> ExitCode {
         })
     } else {
         eprintln!(
-            "Usage: y codex [args...], y run -- <program>, y to-all [off], y perms, y start [--tray], y ask \"Question\", y request \"Description\", or y setup <codex|claude> [--remove]"
+            "Usage: y <codex|claude> [args...], y run -- <program>, y to-all [off], y perms, y start [--tray], y ask \"Question\", y request \"Description\", or y setup <codex|claude> [--remove]"
         );
         return ExitCode::from(2);
     };
@@ -207,7 +207,7 @@ fn enable_y_all() -> std::process::ExitCode {
 #[cfg(not(windows))]
 fn native(_: &[OsString]) -> ExitCode {
     eprintln!(
-        "Usage: y codex [args...], y run -- <program> [args...], y perms, or y to-all [off] from inside a Y PTY"
+        "Usage: y <codex|claude> [args...], y run -- <program> [args...], y perms, or y to-all [off] from inside a Y PTY"
     );
     ExitCode::from(2)
 }

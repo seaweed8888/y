@@ -6,33 +6,50 @@ use std::{
 
 use serde_json::Value;
 
-/// Reads the level Codex recorded for the current turn in its session log.
+/// Reads the level that the agent running this command recorded in its session log.
 pub fn current() -> io::Result<String> {
-    let thread = env::var("CODEX_THREAD_ID")
-        .map_err(|_| io::Error::other("submit $y-perms in Codex to read its level"))?;
-    let home = env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".codex")))
-        .ok_or_else(|| io::Error::other("the Codex home folder is unavailable"))?;
-    let log = session_log(&home.join("sessions"), &format!("-{thread}.jsonl"))?;
-
-    let mut turn = None;
-    for line in io::BufReader::new(fs::File::open(log)?).lines() {
-        let line = line?;
-        if line.contains(r#""turn_context""#)
-            && let Ok(mut entry) = serde_json::from_str::<Value>(&line)
-            && entry["type"] == "turn_context"
-        {
-            turn = Some(entry["payload"].take());
-        }
-    }
-    turn.as_ref()
-        .and_then(level)
-        .ok_or_else(|| io::Error::other("the Codex session has no permission level yet"))
+    let level = if let Ok(thread) = env::var("CODEX_THREAD_ID") {
+        let log = session_log(
+            "CODEX_HOME",
+            ".codex",
+            "sessions",
+            &format!("-{thread}.jsonl"),
+        )?;
+        last_entry(&log, "turn_context")?.and_then(|turn| level(&turn["payload"]))
+    } else if let Ok(session) = env::var("CLAUDE_CODE_SESSION_ID") {
+        let name = format!("{session}.jsonl");
+        let log = session_log("CLAUDE_CONFIG_DIR", ".claude", "projects", &name)?;
+        last_entry(&log, "permission-mode")?
+            .and_then(|entry| Some(claude_level(entry["permissionMode"].as_str()?)))
+    } else {
+        return Err(io::Error::other(
+            "submit $y-perms in Codex or Claude Code to read its level",
+        ));
+    };
+    level.ok_or_else(|| io::Error::other("the session has no permission level yet"))
 }
 
-fn session_log(sessions: &Path, suffix: &str) -> io::Result<PathBuf> {
-    let mut folders = vec![sessions.to_path_buf()];
+fn last_entry(log: &Path, kind: &str) -> io::Result<Option<Value>> {
+    let marker = format!("\"{kind}\"");
+    let mut last = None;
+    for line in io::BufReader::new(fs::File::open(log)?).lines() {
+        let line = line?;
+        if line.contains(&marker)
+            && let Ok(entry) = serde_json::from_str::<Value>(&line)
+            && entry["type"] == kind
+        {
+            last = Some(entry);
+        }
+    }
+    Ok(last)
+}
+
+fn session_log(variable: &str, home: &str, sessions: &str, suffix: &str) -> io::Result<PathBuf> {
+    let home = env::var_os(variable)
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|user| user.join(home)))
+        .ok_or_else(|| io::Error::other("the agent's home folder is unavailable"))?;
+    let mut folders = vec![home.join(sessions)];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -43,7 +60,21 @@ fn session_log(sessions: &Path, suffix: &str) -> io::Result<PathBuf> {
             }
         }
     }
-    Err(io::Error::other("the Codex session log is unavailable"))
+    Err(io::Error::other("the session log is unavailable"))
+}
+
+/// Names the mode as Claude Code does.
+fn claude_level(mode: &str) -> String {
+    match mode {
+        "default" => "Manual",
+        "acceptEdits" => "Accept edits",
+        "plan" => "Plan",
+        "auto" => "Auto",
+        "dontAsk" => "Don't ask",
+        "bypassPermissions" => "Bypass permissions",
+        other => other,
+    }
+    .into()
 }
 
 /// Names the level as Codex's permission menu does. Other combinations are custom.

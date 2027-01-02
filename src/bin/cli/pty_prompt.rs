@@ -1,10 +1,18 @@
 const SELECTED: &str = "› 1. ";
+const CLAUDE_SELECTED: &str = "❯ 1. Yes";
 
 pub(super) fn recognize(
     screen: &vt100::Screen,
     yes_prompt: Option<&str>,
 ) -> Option<(String, &'static [u8])> {
     let contents = screen.contents();
+    if yes_prompt.is_none() && contents.contains(CLAUDE_SELECTED) {
+        let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
+        // Codex can print this text, so keep looking when the menu does not match.
+        if let Some(approval) = claude_approval(&rows) {
+            return Some(approval);
+        }
+    }
     let candidate = recognize_text(&contents, yes_prompt);
     if yes_prompt.is_some() || candidate.is_some() || !contents.contains(SELECTED) {
         return candidate;
@@ -22,8 +30,7 @@ pub(super) fn recognize(
 pub(super) fn manual_approval(screen: &vt100::Screen, bytes: &[u8]) -> bool {
     match bytes {
         b"\r" | b"\n" | b"\r\n" => recognize(screen, None).is_some(),
-        b"y" => recognize(screen, None).is_some_and(|(_, reply)| reply == b"y"),
-        _ => false,
+        _ => recognize(screen, None).is_some_and(|(_, reply)| reply == bytes),
     }
 }
 
@@ -55,7 +62,7 @@ fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'s
             _ => None,
         }
     })?;
-    let choices = approval_choices(&lines[selected..end])?;
+    let choices = approval_choices(&lines[selected..end], "› ")?;
     let first = choices.first()?;
     let second = choices.get(1)?;
     let last = choices.last()?;
@@ -79,12 +86,59 @@ fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'s
     Some((lines[header..].join("\n"), reply))
 }
 
-fn approval_choices(lines: &[&str]) -> Option<Vec<String>> {
+/// A Claude Code tool approval with its one-time choice selected.
+fn claude_approval(rows: &[String]) -> Option<(String, &'static [u8])> {
+    let lines: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
+    let selected = lines.iter().rposition(|line| *line == CLAUDE_SELECTED)?;
+    // The question can wrap. Claude Code leaves a blank row or a rule above it.
+    let question = lines[..selected]
+        .iter()
+        .rposition(|line| line.is_empty() || line.starts_with(['─', '╌']))
+        .map_or(0, |above| above + 1);
+    let title = lines[question..selected].join(" ");
+    if !title.starts_with("Do you want to ") || !title.ends_with('?') {
+        return None;
+    }
+
+    let footer = selected
+        + lines[selected..].iter().rposition(|line| {
+            line.starts_with("tab to amend ·") || line.starts_with("enter to confirm ·")
+        })?;
+    if !lines[footer..]
+        .join(" ")
+        .trim_end()
+        .ends_with("esc to cancel")
+    {
+        return None;
+    }
+    // A long request adds a scroll hint below the choices.
+    let choices: Vec<&str> = lines[selected..footer]
+        .iter()
+        .copied()
+        .filter(|line| !line.is_empty() && !line.starts_with("↑ "))
+        .collect();
+    let choices = approval_choices(&choices, "❯ ")?;
+    if !matches!(
+        choices.last()?.as_str(),
+        "No" | "No, and tell Claude what to do differently"
+    ) {
+        return None;
+    }
+
+    // Rows above the dialog change while it is open, so leave them out of its identity.
+    let header = rows[..selected]
+        .iter()
+        .rposition(|row| row.starts_with('─'))
+        .unwrap_or(0);
+    Some((lines[header..].join("\n"), b"1"))
+}
+
+fn approval_choices(lines: &[&str], marker: &str) -> Option<Vec<String>> {
     let mut choices = Vec::<String>::new();
     for line in lines {
-        let active = line.starts_with("› ");
+        let active = line.starts_with(marker);
         let choice = line
-            .trim_start_matches("› ")
+            .trim_start_matches(marker)
             .split_once(". ")
             .and_then(|(number, label)| Some((number.parse::<usize>().ok()?, label)));
         if let Some((number, label)) = choice {
@@ -361,6 +415,70 @@ Press enter to confirm or esc to cancel";
         terminal.process(display.as_bytes());
         assert!(recognize_text(&terminal.screen().contents(), None).is_none());
         assert_eq!(recognize(terminal.screen(), None).unwrap().1, b"y");
+    }
+
+    // Captured from Claude Code 2.1.341.
+    const CLAUDE: &str = "\
+● Making a file
+────────────────────────────────────────
+ Bash command
+ Make a file
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch made.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to C:\\work from
+      this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel";
+
+    fn claude(prompt: &str) -> Option<(String, &'static [u8])> {
+        let mut parser = vt100::Parser::new(24, 80, 0);
+        parser.process(prompt.replace('\n', "\r\n").as_bytes());
+        recognize(parser.screen(), None)
+    }
+
+    #[test]
+    fn accepts_one_time_claude_approvals() {
+        let fetch = CLAUDE
+            .replace("proceed?", "allow Claude to fetch this content?")
+            .replace("4. No", "4. No, and tell Claude what to do differently")
+            .replace("tab to amend", "enter to confirm");
+        let wrapped = CLAUDE.replace("proceed?", "make this edit to\n a-long-file-name.txt?");
+        let scrolled = CLAUDE.replace("4. No\n", "4. No\n ↑ 30 more lines");
+        let agent = CLAUDE.replace(
+            "· esc to cancel",
+            "· ctrl+x ctrl+k twice to stop background agents · esc to cancel",
+        );
+        for prompt in [CLAUDE, &fetch, &wrapped, &scrolled, &agent] {
+            assert_eq!(claude(prompt).expect(prompt).1, b"1");
+        }
+        let busy = CLAUDE.replace("● Making", "✽ Making");
+        assert_eq!(claude(&busy), claude(CLAUDE));
+    }
+
+    #[test]
+    fn leaves_other_claude_menus_to_the_user() {
+        for (from, to) in [
+            // A question from Claude, a plan, a moved selection, an open comment field, other text.
+            (
+                "tab to amend · esc",
+                "↑/↓ to navigate · enter to select · esc",
+            ),
+            ("Do you want to proceed?", "Exit plan mode?"),
+            ("4. No", "4. Type something else"),
+            ("❯ 1. Yes\n   2.", "  1. Yes\n ❯ 2."),
+            ("❯ 1. Yes\n", "❯ 1. Yes, and then\n"),
+            ("esc to cancel", "esc to cancel\nNew message"),
+        ] {
+            let prompt = CLAUDE.replace(from, to);
+            assert_ne!(prompt, CLAUDE);
+            assert!(claude(&prompt).is_none(), "{prompt}");
+        }
     }
 
     #[test]
