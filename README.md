@@ -1,6 +1,6 @@
 # Y
 
-Y wraps interactive terminal programs. The Windows tray handles direct requests and offers optional legacy agent integration.
+Y wraps interactive terminal programs. The Windows tray handles direct requests and offers optional legacy agent integration. See [FUNCTIONALITY.md](docs/FUNCTIONALITY.md) for commands, approval behavior, and verification.
 
 ## Install from the CLI
 
@@ -113,7 +113,7 @@ The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
 ```
 
-The smoke test uses synthetic direct and agent requests to exercise Y all, workspace filtering, Repeat Y, the popup, and replies.
+The smoke test uses synthetic direct and agent requests to exercise Y all, workspace filtering, Repeat Y, the popup, and replies. See [PRODUCT.md](docs/PRODUCT.md) for product scope and [DESIGN.md](docs/DESIGN.md) for UI conventions.
 
 ## License
 
