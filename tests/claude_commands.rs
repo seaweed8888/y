@@ -9,20 +9,31 @@ use std::{
     fs,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    process::{Child, Command},
+    ptr::null,
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 use tui::Tui;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{
+        FindWindowW, GetDlgItem, IsWindowVisible, PostMessageW, SendMessageW, WM_COMMAND,
+        WM_GETTEXT, WM_SETTEXT,
+    },
+};
+use y::pipe::wide;
 
 const SKILLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/skills/claude");
 const KEY: &str = "sk-ant-api03-stand-in-key-for-local-tests-only-0123456789";
-static CALLS: AtomicUsize = AtomicUsize::new(1);
+/// Numbers each answer. Claude Code merges answers that share an ID.
+static ANSWERS: AtomicUsize = AtomicUsize::new(1);
 /// Every level, with its launch value and the status line that shows it.
 const MANUAL: [&str; 3] = ["manual", "manual mode on", "Manual"];
 const ACCEPT_EDITS: [&str; 3] = ["acceptEdits", "accept edits on", "Accept edits"];
@@ -45,6 +56,8 @@ struct Launch {
     /// permissions.
     trusted: bool,
     accepted: bool,
+    /// Registers the tray hooks with `y setup`.
+    hooks: bool,
 }
 
 struct Claude {
@@ -76,6 +89,15 @@ impl Claude {
         fs::write(home.join(".claude.json"), state.to_string()).unwrap();
         let settings = json!({ "skipDangerousModePermissionPrompt": launch.accepted });
         fs::write(home.join("settings.json"), settings.to_string()).unwrap();
+        if launch.hooks {
+            let setup = tui::command(Path::new(env!("CARGO_BIN_EXE_y")))
+                .args(["setup", "claude", "--no-start"])
+                .env("CLAUDE_CONFIG_DIR", &home)
+                .env("LOCALAPPDATA", home.join("appdata"))
+                .output()
+                .unwrap();
+            assert!(setup.status.success(), "{setup:?}");
+        }
 
         let server = json!({ "type": "http", "url": format!("http://127.0.0.1:{port}/mcp") });
         let servers = json!({ "mcpServers": { "demo": server } });
@@ -151,6 +173,11 @@ impl Claude {
         });
     }
 
+    /// Waits until the model receives the text.
+    fn tells_model(&self, text: &str) {
+        while !self.receive(&self.prompts).contains(text) {}
+    }
+
     /// Makes the model call a tool.
     fn call(&mut self, tool: &str, input: &Value) {
         self.paste(&format!("Use {tool} {input}"));
@@ -214,10 +241,104 @@ fn in_each_renderer(name: &str, args: &[&str], check: impl Fn(&mut Claude)) {
             classic,
             trusted: true,
             accepted: true,
+            hooks: false,
         };
         let mut claude = Claude::start(name, args, launch);
         claude.see(" on");
         check(&mut claude);
+    }
+}
+
+/// The controls of the tray's popup.
+const TITLE: i32 = 203;
+const BODY: i32 = 204;
+const REPLY: i32 = 205;
+const CLOSE: i32 = 208;
+const DENY: i32 = 209;
+const ALLOW: i32 = 210;
+const FINISHED: &str = "Claude Code finished";
+
+/// Y's tray app.
+struct Tray(Child);
+
+impl Tray {
+    /// Starts nothing if Y is already open, because each user can have only one tray.
+    fn start() -> Option<Self> {
+        if !Self::window(null()).is_null() {
+            eprintln!("Skipped the tray test. Quit Y to run it.");
+            return None;
+        }
+        let tray = Command::new(env!("CARGO_BIN_EXE_y-desktop"))
+            .arg("--tray")
+            .spawn()
+            .unwrap();
+        let tray = Self(tray);
+        tray.wait_for("its tray icon", || !Self::window(null()).is_null());
+        Some(tray)
+    }
+
+    fn window(title: *const u16) -> HWND {
+        unsafe { FindWindowW(wide("Y.Native.Window").as_ptr(), title) }
+    }
+
+    fn popup(&self) -> Option<HWND> {
+        let popup = Self::window(wide("Y request").as_ptr());
+        (!popup.is_null() && unsafe { IsWindowVisible(popup) } != 0).then_some(popup)
+    }
+
+    fn control(&self, id: i32) -> HWND {
+        unsafe { GetDlgItem(self.popup().expect("Y closed its popup"), id) }
+    }
+
+    fn shows(&self, id: i32, text: &str) -> bool {
+        self.popup().is_some_and(|popup| {
+            let mut value = [0u16; 4096];
+            let length = unsafe {
+                let control = GetDlgItem(popup, id);
+                SendMessageW(
+                    control,
+                    WM_GETTEXT,
+                    value.len(),
+                    value.as_mut_ptr() as isize,
+                )
+            };
+            String::from_utf16_lossy(&value[..length as usize]).contains(text)
+        })
+    }
+
+    fn wait_for(&self, goal: &str, reached: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !reached() {
+            assert!(started.elapsed() < tui::WAIT, "Y did not show {goal}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn click(&self, id: i32) {
+        let control = self.control(id);
+        let popup = self.popup().unwrap();
+        unsafe { PostMessageW(popup, WM_COMMAND, id as usize, control as isize) };
+    }
+
+    /// Makes Claude Code ask to create a file. Returns the file once the popup shows the request.
+    fn ask(&self, claude: &mut Claude, name: &str) -> PathBuf {
+        claude.call("Bash", &json!({ "command": format!("touch {name}") }));
+        self.wait_for(name, || self.shows(BODY, name));
+        claude.home.join("workspace").join(name)
+    }
+
+    /// Closes the popup that Y opens at the end of a turn.
+    fn dismiss(&self) {
+        self.wait_for(FINISHED, || self.shows(TITLE, FINISHED));
+        self.click(CLOSE);
+        self.wait_for("no popup", || self.popup().is_none());
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -251,6 +372,7 @@ fn reply(request: &Value, prompts: &mpsc::Sender<String>) -> Vec<Value> {
     if let Some(method) = request["method"].as_str() {
         return answer_mcp(method, request);
     }
+    let answer = ANSWERS.fetch_add(1, Ordering::Relaxed);
     let mut block = json!({ "type": "text", "text": "" });
     let mut delta = json!({ "type": "text_delta", "text": "Done." });
     let messages = request["messages"]
@@ -275,14 +397,22 @@ fn reply(request: &Value, prompts: &mpsc::Sender<String>) -> Vec<Value> {
                 .any(|part| part["type"] == "tool_use" && part["input"] == *input)
         };
         if let Some((tool, input)) = text.and_then(tool_call).filter(|(_, input)| !called(input)) {
-            let id = format!("toolu_{}", CALLS.fetch_add(1, Ordering::Relaxed));
+            let id = format!("toolu_{answer}");
             block = json!({ "type": "tool_use", "id": id, "name": tool, "input": {} });
             delta = json!({ "type": "input_json_delta", "partial_json": input.to_string() });
         } else {
             if text == Some("Take your time") {
                 thread::sleep(Duration::from_secs(6));
             }
-            let _ = prompts.send(text.map_or_else(|| content.to_string(), str::to_owned));
+            // A reply from the tray arrives as a system message after the user's.
+            let hook = messages
+                .last()
+                .and_then(|message| message["content"][0]["text"].as_str())
+                .filter(|text| text.starts_with("Stop hook"));
+            let _ = prompts.send(
+                hook.or(text)
+                    .map_or_else(|| content.to_string(), str::to_owned),
+            );
         }
     }
     let reason = if block["type"] == "text" {
@@ -292,7 +422,7 @@ fn reply(request: &Value, prompts: &mpsc::Sender<String>) -> Vec<Value> {
     };
     vec![
         json!({ "type": "message_start", "message": {
-            "id": "msg_1", "type": "message", "role": "assistant", "model": request["model"],
+            "id": format!("msg_{answer}"), "type": "message", "role": "assistant", "model": request["model"],
             "content": [], "stop_reason": null, "stop_sequence": null,
             "usage": { "input_tokens": 1, "output_tokens": 1 }
         } }),
@@ -563,11 +693,67 @@ fn leaves_plans_and_startup_warnings() {
                 classic,
                 trusted,
                 accepted: false,
+                hooks: false,
             };
             let claude = Claude::start("warnings", &["--permission-mode", BYPASS[0]], launch);
             claude.stays(question);
         }
     }
+}
+
+#[test]
+#[ignore = "needs Claude Code"]
+fn answers_and_replies_from_the_tray() {
+    let Some(tray) = Tray::start() else {
+        return;
+    };
+    let launch = Launch {
+        classic: false,
+        trusted: true,
+        accepted: true,
+        hooks: true,
+    };
+    let claude = &mut Claude::start("tray", &["--permission-mode", MANUAL[0]], launch);
+    claude.see(MANUAL[1]);
+    claude.submit("/y-to-all off");
+
+    let made = tray.ask(claude, "allowed.txt");
+    tray.click(ALLOW);
+    tray.dismiss();
+    assert!(made.exists());
+
+    let made = tray.ask(claude, "denied.txt");
+    tray.click(DENY);
+    claude.tells_model("The user denied this in Y.");
+    tray.dismiss();
+    assert!(!made.exists());
+
+    // Claude Code keeps its own prompt open, so the user can answer there instead.
+    let made = tray.ask(claude, "terminal.txt");
+    claude.see("esc to cancel");
+    thread::sleep(Duration::from_secs(1));
+    claude.type_keys("1");
+    tray.dismiss();
+    assert!(made.exists());
+
+    let made = tray.ask(claude, "interrupted.txt");
+    claude.see("esc to cancel");
+    thread::sleep(Duration::from_secs(1));
+    claude.type_keys("\x1b");
+    tray.wait_for("no popup", || tray.popup().is_none());
+    assert!(!made.exists());
+
+    // Y all in the terminal also settles the request in the tray.
+    claude.submit("/y-to-all");
+    claude.call("Bash", &json!({ "command": "touch automatic.txt" }));
+    tray.wait_for(FINISHED, || tray.shows(TITLE, FINISHED));
+    assert!(claude.home.join("workspace/automatic.txt").exists());
+
+    let reply = wide("Publish it");
+    unsafe { SendMessageW(tray.control(REPLY), WM_SETTEXT, 0, reply.as_ptr() as isize) };
+    tray.click(ALLOW);
+    claude.tells_model("The user replied from Y: Publish it");
+    tray.dismiss();
 }
 
 #[test]

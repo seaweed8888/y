@@ -3,7 +3,9 @@ param(
     [ValidateSet('Build', 'Cargo', 'Scoop', 'WinGet', 'ZIP')]
     [string]$Installer,
     [string]$Cli,
-    [version]$UpgradeFrom
+    [version]$UpgradeFrom,
+    # Installs the release that users download instead of the local build.
+    [switch]$Published
 )
 
 $ErrorActionPreference = 'Stop'
@@ -174,7 +176,9 @@ if ($Installer -eq 'Build') {
 if ($Installer -eq 'Cargo') {
     $revision = git -C $root rev-parse HEAD
     if ($LASTEXITCODE) { throw 'Could not identify the commit to install with Cargo.' }
-    $gitUrl = if ($env:GITHUB_REPOSITORY) {
+    $gitUrl = if ($Published) {
+        'https://github.com/seaweed8888/y.git'
+    } elseif ($env:GITHUB_REPOSITORY) {
         "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git"
     } else {
         ([uri]$root).AbsoluteUri
@@ -187,7 +191,7 @@ if ($Installer -eq 'Cargo') {
         if ($LASTEXITCODE) { throw 'Cargo install of the previous release failed.' }
         $cargoPath = Get-UpgradePath $cargoCli "$(Split-Path -Parent $cargoCli);$env:Path"
     }
-    $sourceRevision = if ($UpgradeFrom) { @() } else { @('--rev', $revision) }
+    $sourceRevision = if ($Published) { '--tag', "v$version" } elseif ($UpgradeFrom) { @() } else { '--rev', $revision }
     cargo install --locked --git $gitUrl @sourceRevision --root $cargo --target-dir $targetDir
     if ($LASTEXITCODE) { throw 'Cargo Git install failed.' }
     if ($UpgradeFrom) {
@@ -200,7 +204,15 @@ if ($Installer -eq 'Cargo') {
     return
 }
 
-$zip = Join-Path $out 'Y-Windows.zip'
+$packages = $out
+if ($Published) {
+    $packages = Join-Path $test 'published'
+    [IO.Directory]::CreateDirectory($packages) | Out-Null
+    foreach ($file in 'Y-Windows.zip', 'Y-Windows-WinGet.zip', 'y-windows.json', 'Y-WinGet.zip') {
+        Invoke-WebRequest -Uri "https://github.com/seaweed8888/y/releases/latest/download/$file" -OutFile (Join-Path $packages $file) -MaximumRetryCount 4 -RetryIntervalSec 15
+    }
+}
+$zip = Join-Path $packages 'Y-Windows.zip'
 if ($Installer -eq 'ZIP') {
     $portable = Join-Path $test 'zip'
     $initialZip = if ($UpgradeFrom) { Join-Path $previousRelease 'Y-Windows.zip' } else { $zip }
@@ -267,11 +279,10 @@ $server = [Diagnostics.Process]::Start($info)
 try {
     $port = $server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
     if ($port -notmatch '^[0-9]+$') { throw 'The package download server did not report its port.' }
-    $downloadUrl = "http://127.0.0.1:$port"
-
     # Serve the candidate ZIPs through HTTP before their release URLs exist.
+    $downloadUrl = if ($Published) { $releaseUrl } else { "http://127.0.0.1:$port" }
     if ($Installer -eq 'Scoop') {
-        $scoop = Get-Content -Raw -LiteralPath (Join-Path $out 'y-windows.json') | ConvertFrom-Json
+        $scoop = Get-Content -Raw -LiteralPath (Join-Path $packages 'y-windows.json') | ConvertFrom-Json
         if ($scoop.version -cne $version -or $scoop.architecture.'64bit'.url -cne "$releaseUrl/Y-Windows.zip") {
             throw 'Scoop manifest must point to the Windows ZIP for the Cargo version.'
         }
@@ -323,7 +334,7 @@ try {
     }
 
     $wingetManifests = Join-Path $test 'winget-manifests'
-    Expand-Archive -LiteralPath (Join-Path $out 'Y-WinGet.zip') -DestinationPath $wingetManifests
+    Expand-Archive -LiteralPath (Join-Path $packages 'Y-WinGet.zip') -DestinationPath $wingetManifests
     winget validate --manifest $wingetManifests --disable-interactivity
     if ($LASTEXITCODE) { throw 'WinGet manifest validation failed.' }
     $installerYaml = Join-Path $wingetManifests 'Seaweed8888.Y.installer.yaml'
@@ -332,7 +343,7 @@ try {
     if ($wingetUrl.Groups[1].Value -cne "$releaseUrl/Y-Windows-WinGet.zip") {
         throw 'WinGet manifest must point to the WinGet ZIP for the Cargo version.'
     }
-    Copy-Item -LiteralPath (Join-Path $out 'Y-Windows-WinGet.zip') -Destination $downloads
+    Copy-Item -LiteralPath (Join-Path $packages 'Y-Windows-WinGet.zip') -Destination $downloads
     [IO.File]::WriteAllText($installerYaml, $wingetManifest.Replace($wingetUrl.Groups[1].Value, "$downloadUrl/Y-Windows-WinGet.zip"))
 
     $settings = winget settings export | Out-String

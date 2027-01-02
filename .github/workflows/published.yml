@@ -1,0 +1,35 @@
+name: Published release
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/published.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - name: Install the release with Cargo
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+        run: .\tests\wrapper-cli.ps1 -Installer Cargo -Published
+      - name: Install the release with Scoop
+        if: ${{ !cancelled() }}
+        run: .\tests\wrapper-cli.ps1 -Installer Scoop -Published
+      - name: Install the release with its WinGet manifests
+        if: ${{ !cancelled() }}
+        run: .\tests\wrapper-cli.ps1 -Installer WinGet -Published
+      - name: Install the release from its ZIP
+        if: ${{ !cancelled() }}
+        run: .\tests\wrapper-cli.ps1 -Installer ZIP -Published

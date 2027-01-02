@@ -4,9 +4,19 @@ on:
   push:
     branches: ['**']
   pull_request:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * *'
 
 permissions:
   contents: read
+
+env:
+  # Agents update themselves on users' PCs, so the daily and manual runs test the newest versions.
+  # Other runs use fixed ones, so an agent's update cannot block a push or a release.
+  CODEX_VERSION: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 'latest' || '0.180.0' }}
+  CLAUDE_VERSION: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 'latest' || '2.1.358' }}
 
 jobs:
   codex:
@@ -19,7 +29,9 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - name: Install Codex
-        run: npm install --global @openai/codex@0.180.0
+        run: |
+          npm install --global "@openai/codex@$env:CODEX_VERSION"
+          codex --version
       - name: Run every skill command in Codex
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
@@ -34,8 +46,10 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - name: Install Claude Code
-        run: npm install --global @anthropic-ai/claude-code@2.1.358
-      - name: Run every skill command and approval in Claude Code
+        run: |
+          npm install --global "@anthropic-ai/claude-code@$env:CLAUDE_VERSION"
+          claude --version
+      - name: Run every skill command, approval, and tray answer in Claude Code
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
         run: cargo test --locked --test claude_commands -- --include-ignored --test-threads 2

@@ -10,7 +10,10 @@ permissions:
 concurrency: windows-release
 
 jobs:
+  skills:
+    uses: ./.github/workflows/skills.yml
   release:
+    needs: skills
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -73,3 +76,6 @@ jobs:
               gh release create $env:GITHUB_REF_NAME $files --verify-tag --generate-notes --latest
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  published:
+    needs: release
+    uses: ./.github/workflows/published.yml

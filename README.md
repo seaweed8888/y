@@ -153,9 +153,11 @@ cargo test --test claude_commands -- --include-ignored
 ```
 
 - **Codex.** Each command runs on Codex's background server with colors and on a private server without them, because Codex draws its prompt differently in each. The checks confirm each level in Codex's status line and session log. Codex does not start its background server from an administrator terminal, so the checks skip that half there.
-- **Claude Code.** Each command runs in both of Claude Code's renderers, once as in Windows Terminal and once as in the classic console, where Claude Code draws a plain `>` prompt. The checks confirm each level in the status line and session log. They also approve one of each supported request and confirm that questions, plans, and startup warnings stay open.
+- **Claude Code.** Each command runs in both of Claude Code's renderers, once as in Windows Terminal and once as in the classic console, where Claude Code draws a plain `>` prompt. The checks confirm each level in the status line and session log. They also approve one of each supported request and confirm that questions, plans, and startup warnings stay open. One test answers, denies, and replies from the tray. It skips itself while your own Y tray is open.
 
 These checks do not test a real model's replies or whether the agent enforces the level.
+
+Pushes and releases use fixed agent versions. The same workflow also runs every day with the newest Codex and Claude Code, so a failure there alone means that an agent update broke Y. A tagged release publishes only after the skill workflow passes. The [published release workflow](.github/workflows/published.yml) then installs Y from its public links with Cargo, Scoop, the WinGet manifests, and the ZIP.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\windows-smoke.ps1
