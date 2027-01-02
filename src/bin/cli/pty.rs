@@ -538,6 +538,15 @@ mod command_tests {
             ),
             ("› $y-read-only\r\n\r\n› Ask Codex", None),
             (
+                "› $y-read-only\r\n\r\n  and more\r\n\r\n  stand-in default · Workspace\x1b[1;8H",
+                None,
+            ),
+            ("› $y-read-only\r\n\r\n  and more\x1b[1;8H", None),
+            (
+                "› $y-read-only\r\n\r\n  stand-in default · Workspace\x1b[1;8H",
+                Some(Command::Profile(":read-only")),
+            ),
+            (
                 "────\r\n› $y-read-only\r\n────\r\n  status\x1b[2A",
                 Some(Command::Profile(":read-only")),
             ),
@@ -795,10 +804,26 @@ fn composer(screen: &vt100::Screen, agent: Agent) -> Option<String> {
     let end = if let Some(rule) = frame_rule {
         draft_rows.iter().position(|row| row.trim_end() == rule)?
     } else {
-        draft_rows
+        let end = draft_rows
             .iter()
             .position(|row| row.trim().trim_matches('─').is_empty())
-            .unwrap_or(draft_rows.len())
+            .unwrap_or(draft_rows.len());
+        // Without a border, the first blank can be inside the draft. The status and hints form
+        // one block below its padding, so only treat a recognizable footer as outside the draft.
+        let tail = draft_rows.get(end + 1..).unwrap_or_default();
+        if let Some(last) = tail.iter().rposition(|row| !row.trim().is_empty()) {
+            let footer = &tail[..=last];
+            if footer.iter().any(|row| row.trim().is_empty())
+                || !footer.iter().any(|row| {
+                    row.contains(" · ")
+                        || row.contains("? for shortcuts")
+                        || row.contains("f2 to view")
+                })
+            {
+                return None;
+            }
+        }
+        end
     };
     (start + end > cursor).then(|| {
         draft_rows[..end]
