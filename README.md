@@ -10,7 +10,7 @@ Y wraps interactive terminal programs. The Windows tray handles direct requests 
 | Scoop | `scoop install https://github.com/seaweed8888/y/releases/latest/download/y-windows.json` |
 | WinGet | `winget install --exact --id Seaweed8888.Y` once the package is listed in the community source |
 
-Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.1.0`.
+Cargo builds from source and requires Rust, the MSVC build tools, and the Windows SDK. Scoop downloads the prebuilt x64 bundle. The [release workflow](.github/workflows/release.yml) publishes the Scoop manifest and a WinGet manifest bundle when you push a version tag such as `v1.1.0`. If you publish the release on the GitHub website instead, the workflow adds the files once its checks pass. Until then the release is empty and the Scoop command fails.
 
 Before the WinGet community listing is available, download `Y-WinGet.zip` from a release, extract it, and run `winget install --manifest .\Y-WinGet` against the extracted directory. Local manifests must be enabled in WinGet. The same manifest files can be submitted to the community repository.
 
@@ -43,7 +43,7 @@ Submit one of these in the wrapped terminal from an empty prompt. Y passes the l
 | `$y-to-all` | Y answers approval prompts for you, which is the default in `y codex` |
 | `$y-to-all off` | You answer approval prompts yourself |
 
-Answer an open approval before you change the level. The level lasts for the session. Codex refuses a level that your organization disables and says so. Only the terminal accepts the level commands, so an agent cannot use Y to raise its own access. `$y-perms` is a skill, so install the skills first. It reports the level in effect for the turn that runs it.
+Answer an open approval before you change the level. The level lasts for the session. Codex refuses a level that your organization disables and says so. Only the terminal accepts the level commands, so an agent cannot use Y to raise its own access. `$y-perms` is a skill, so install the skills first. It reports the level in effect for the turn that runs it. A named permission profile prints its own name, and any other combination prints as `Custom (sandbox, approval, reviewer)`.
 
 Levels and Y all are separate. With Y all on, Y still answers the approval prompts that Ask for approval and Read Only produce. Submit `$y-to-all off` to answer them yourself.
 
@@ -66,7 +66,7 @@ Each entry includes the Y process ID, timestamp in Unix milliseconds, and source
 
 ## Install the skills
 
-Copy the `y-*` folders from `skills` into your agent's user skills directory. The Windows bundle includes them.
+Copy the `y-*` folders from `skills` into your agent's user skills directory. `Y-Windows.zip` includes them. Cargo, Scoop, and WinGet do not install them for you.
 
 The Windows tray offers optional Codex and Claude Code hooks through `y setup`. Use `y setup codex --remove` to unregister a previous Codex hook setup.
 
@@ -79,7 +79,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 .\out\Y.exe
 ```
 
-The build produces `out\Y.exe` and `out\YHook.exe`. Both run on Windows 11 without a separate runtime installation. Quit Y before rebuilding. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package.ps1` after a build to create `out\Y-Windows.zip`.
+The build produces `out\Y.exe` and `out\YHook.exe`. `build.ps1` links the C runtime statically, so both run on Windows 11 without a separate runtime installation. Cargo installs use the Visual C++ runtime on the machine. Quit Y before rebuilding. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package.ps1` after a build to create `out\Y-Windows.zip`.
 
 Setup adds hooks to existing agent configuration folders and backs up any file it changes. Use `-Agent Codex` or `-Agent Claude` with `setup.ps1` to connect just one agent. In Codex, open `/hooks` and trust the Y entries. Restart any agent sessions that were open during setup.
 
@@ -105,7 +105,7 @@ Use `y request "Publish the local report?"` to send a prompt from a script. It p
 
 ## Verify changes
 
-Windows CI runs Cargo, Scoop, and WinGet installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Before a tagged release can publish, every install channel must resolve the candidate version on PATH, launch with plain `y codex`, answer a one-time approval automatically, and log its source. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
+Windows CI runs Cargo, Scoop, WinGet, and ZIP installs on every branch push. It installs the pushed Git revision with Cargo and serves the candidate ZIPs to Scoop and WinGet on the runner. Before a tagged release can publish, every install channel must upgrade from the previous release, resolve the candidate version on PATH, launch with plain `y codex`, answer a one-time approval automatically, and log its source. CI also checks Rust formatting and unit tests, CLI setup, and Y all using a simulated Codex session. CI and tagged releases also run the tray smoke test. To run it on an interactive Windows desktop, quit Y and build first.
 
 The [skill workflow](.github/workflows/skills.yml) submits every `$y-*` command to the real Codex terminal app with a local stand-in for the model. With Codex on PATH, run the same check with `cargo test --test skill_commands -- --include-ignored`. It confirms each level in Codex's status line and session log. It does not test a real model's replies or whether Codex's sandbox enforces the level.
 
