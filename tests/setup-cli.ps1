@@ -16,6 +16,8 @@ foreach ($directory in @($profile, $codex, $claude, $appData)) {
 $codexFile = Join-Path $codex 'hooks.json'
 $claudeFile = Join-Path $claude 'settings.json'
 $skill = Join-Path $profile '.agents\skills\y-windows\SKILL.md'
+$claudeSkill = Join-Path $claude 'skills\y-windows\SKILL.md'
+$claudeCli = Join-Path $test 'claude.cmd'
 [IO.File]::WriteAllText($codexFile, '{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"existing"}]}]}}')
 [IO.File]::WriteAllText($claudeFile, '{"preserve":"existing"}')
 
@@ -26,6 +28,7 @@ function Invoke-Setup([string]$Arguments, [string]$Executable = $Cli) {
     $info.EnvironmentVariables['CODEX_HOME'] = $codex
     $info.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = $claude
     $info.EnvironmentVariables['LOCALAPPDATA'] = $appData
+    $info.EnvironmentVariables['PATH'] = "$test;$env:Path"
     $process = [Diagnostics.Process]::Start($info)
     try {
         if (!$process.WaitForExit(15000)) {
@@ -99,10 +102,34 @@ if ((Get-FileHash -LiteralPath $hook).Hash -ne $cliHash) {
     throw 'Setup did not replace a changed hook without Get-FileHash.'
 }
 
+if (Test-Path -LiteralPath $claudeSkill) { throw 'Codex setup installed the Claude Code skill.' }
+$claudeEvents = 'SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'StopFailure', 'SessionEnd'
+# Claude Code warns at every start about a hook event that it does not know.
+foreach ($release in @(@('2.1.334', @()), @('2.1.335', @('Interrupt')))) {
+    [IO.File]::WriteAllText($claudeCli, "@echo $($release[0]) (Claude Code)")
+    Invoke-Setup 'setup claude --no-start'
+    $config = Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json
+    $expected = @($claudeEvents + $release[1] | Sort-Object)
+    $registered = @($config.hooks.PSObject.Properties.Name | Sort-Object)
+    if (($registered -join ' ') -cne ($expected -join ' ')) {
+        throw "Claude Code $($release[0]) setup registered '$registered' instead of '$expected'."
+    }
+    foreach ($event in $expected) {
+        $handlers = @($config.hooks.$event.hooks)
+        if ($handlers.Count -ne 1 -or $handlers[0].command -cne ($legacyCommand -replace ' codex$', ' claude')) {
+            throw "Claude Code does not use the shared stable hook once for $event."
+        }
+    }
+}
+$claudeGuide = Join-Path $root 'skills\claude\y-windows\SKILL.md'
+if ((Get-FileHash -LiteralPath $claudeSkill).Hash -ne (Get-FileHash -LiteralPath $claudeGuide).Hash) {
+    throw 'Claude setup did not install the Claude Code skill.'
+}
+$original = [IO.File]::ReadAllText($claudeFile)
+[IO.File]::AppendAllText($claudeSkill, "`nUser edit.`n")
 Invoke-Setup 'setup claude --no-start'
-$config = Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json
-if ($config.hooks.PermissionRequest[0].hooks[0].command -cne ($legacyCommand -replace ' codex$', ' claude')) {
-    throw 'Claude is not using the shared stable hook.'
+if ([IO.File]::ReadAllText($claudeFile) -cne $original -or [IO.File]::ReadAllText($claudeSkill) -notlike '*User edit.*') {
+    throw 'Repeating setup changed an existing hook or user-edited skill.'
 }
 
 Invoke-Setup 'setup codex --remove'
@@ -112,7 +139,7 @@ if ($config.hooks.PermissionRequest.Count -ne 1 -or $config.hooks.PermissionRequ
 }
 Invoke-Setup 'setup claude --remove'
 $config = Get-Content -LiteralPath $claudeFile -Raw | ConvertFrom-Json
-if ($config.hooks.PermissionRequest -or $config.preserve -cne 'existing') {
-    throw 'Claude removal changed unrelated configuration.'
+if (@($config.hooks.PSObject.Properties).Count -or $config.preserve -cne 'existing') {
+    throw 'Claude removal left a Y hook or changed unrelated configuration.'
 }
 'CLI setup passed for Codex and Claude Code, including repeat setup and removal.'

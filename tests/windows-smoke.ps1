@@ -65,10 +65,13 @@ function Hook($agent, $event, $id, $folder, $body, $tool = 'Bash', $description 
     $process = [Diagnostics.Process]::Start($start)
     $clients.Add($process)
     if ($event) {
-        @{
+        $payload = @{
             hook_event_name = $event; session_id = $id; cwd = $folder; tool_name = $tool;
             tool_input = @{command = $body; description = $description}; last_assistant_message = $body
-        } | ConvertTo-Json -Compress | ForEach-Object { $process.StandardInput.WriteLine($_) }
+        }
+        # Claude Code names a call only after it runs.
+        if ($event -eq 'PostToolUse') { $payload.tool_use_id = 'toolu_1' }
+        $payload | ConvertTo-Json -Compress | ForEach-Object { $process.StandardInput.WriteLine($_) }
     }
     $process.StandardInput.Close()
     $process
@@ -179,6 +182,41 @@ try {
     Write-Control $popup 205 'Staging'
     Invoke-Button $popup 210
     if ((Result $question) -ne 'Staging') { throw 'Ask did not receive its reply.' }
+    $studio = 'claude-session-3344', 'C:\Projects\studio-web'
+    $answered = Hook claude PermissionRequest @studio 'touch made.txt'
+    $null = Wait-For { Window 'Y request' } 'the Claude request'
+    [void](Result (Hook claude PostToolUse @studio 'touch other.txt'))
+    Start-Sleep -Milliseconds 300
+    if ($answered.HasExited) { throw 'Another finished call withdrew a Claude request.' }
+    [void](Result (Hook claude PostToolUse @studio 'touch made.txt'))
+    if (Result $answered) { throw 'A request answered in Claude Code must return no decision.' }
+    $interrupted = Hook claude PermissionRequest @studio 'touch made.txt'
+    $null = Wait-For { Window 'Y request' } 'the interrupted Claude request'
+    [void](Result (Hook claude Interrupt @studio ''))
+    if (Result $interrupted) { throw 'An interrupted Claude request must return no decision.' }
+    $null = Wait-For { !(Window 'Y request') } 'the withdrawn requests to disappear'
+
+    $stop = Hook claude Stop @studio 'The page is ready.'
+    $popup = Wait-For { Window 'Y request' } 'the Claude completion popup'
+    $null = Wait-For { (Read-Control $popup 203) -eq 'Claude Code finished' } 'the Claude completion text'
+    Write-Control $popup 205 'Publish it.'
+    Invoke-Button $popup 210
+    if (((Result $stop) | ConvertFrom-Json).hookSpecificOutput.additionalContext -notlike '*Publish it.*') {
+        throw 'Claude Code did not receive the reply.'
+    }
+    [void][YSmoke]::ShowWindow($dashboard, 9)
+    # The restored list is rebuilt with the session that arrived while it was minimized.
+    $null = Wait-For { [YSmoke]::SendMessage($list, 0x18B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 3 } 'the restored session list'
+    [void][YSmoke]::SendMessage($list, 0x186, [IntPtr]1, [IntPtr]::Zero)
+    [void][YSmoke]::PostMessage($dashboard, 0x111, [IntPtr]((1 -shl 16) -bor 106), $list)
+    $null = Wait-For { (Read-Control $dashboard 108) -eq $studio[1] } 'the Claude session'
+    Invoke-Button $dashboard 109
+    $repeated = Hook claude PermissionRequest @studio 'npm test'
+    if (((Result $repeated) | ConvertFrom-Json).hookSpecificOutput.decision.behavior -ne 'allow') { throw 'Repeat Y did not answer Claude Code.' }
+    Invoke-Button $dashboard 109
+    $null = Wait-For { (Read-Control $dashboard 109) -eq 'Turn on' } 'Repeat Y to turn off for Claude Code'
+    [void][YSmoke]::ShowWindow($dashboard, 6)
+
     $closing = Hook claude PermissionRequest 'claude-session-3344' 'C:\Projects\studio-web' 'git status'
     $popup = Wait-For { Window 'Y request' } 'the interruptible popup'
     $closing.Kill()
@@ -222,7 +260,7 @@ try {
     Invoke-Button $dashboard 109
     if ((Result $local) -ne 'allow') { throw 'The dashboard did not allow the direct request.' }
 
-    'Windows smoke passed: CLI and dashboard Y all, workspace filtering, Repeat Y, popup placement, replies, Ask, cancellation, and pause.'
+    'Windows smoke passed: CLI and dashboard Y all, workspace filtering, Repeat Y, popup placement, replies, Claude Code answers and interrupts, Ask, cancellation, and pause.'
 } finally {
     foreach ($client in $clients) { if (!$client.HasExited) { $client.Kill(); $client.WaitForExit() }; $client.Dispose() }
     if (!$desktop.HasExited) { $desktop.Kill(); $desktop.WaitForExit() }

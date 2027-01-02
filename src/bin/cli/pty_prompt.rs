@@ -90,13 +90,16 @@ fn recognize_text(screen: &str, yes_prompt: Option<&str>) -> Option<(String, &'s
 fn claude_approval(rows: &[String]) -> Option<(String, &'static [u8])> {
     let lines: Vec<&str> = rows.iter().map(|row| row.trim()).collect();
     let selected = lines.iter().rposition(|line| *line == CLAUDE_SELECTED)?;
-    // The question can wrap. Claude Code leaves a blank row or a rule above it.
+    // The question can wrap. Details of the request can sit right above it.
     let question = lines[..selected]
         .iter()
-        .rposition(|line| line.is_empty() || line.starts_with(['─', '╌']))
-        .map_or(0, |above| above + 1);
-    let title = lines[question..selected].join(" ");
-    if !title.starts_with("Do you want to ") || !title.ends_with('?') {
+        .rposition(|line| line.starts_with("Do you want to "))?;
+    let title = &lines[question..selected];
+    if !title.last()?.ends_with('?')
+        || title
+            .iter()
+            .any(|line| line.is_empty() || line.starts_with(['─', '╌']))
+    {
         return None;
     }
 
@@ -454,7 +457,13 @@ Press enter to confirm or esc to cancel";
             "· esc to cancel",
             "· ctrl+x ctrl+k twice to stop background agents · esc to cancel",
         );
-        for prompt in [CLAUDE, &fetch, &wrapped, &scrolled, &agent] {
+        // Claude Code 2.1.358 adds details without a blank row below them.
+        let detailed = CLAUDE.replace(
+            "\n\n Do you want",
+            "\n │ This tool: Web Search\n Do you want",
+        );
+        assert_ne!(detailed, CLAUDE);
+        for prompt in [CLAUDE, &fetch, &wrapped, &scrolled, &agent, &detailed] {
             assert_eq!(claude(prompt).expect(prompt).1, b"1");
         }
         let busy = CLAUDE.replace("● Making", "✽ Making");

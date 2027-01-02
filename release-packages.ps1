@@ -35,7 +35,7 @@ $scoop = [ordered]@{
         @('out\y.exe','y'),
         @('out\y-desktop.exe','y-desktop')
     )
-    notes = 'Run y codex to start the Y wrapper. Run y setup codex or y setup claude to opt in to agent hooks.'
+    notes = 'Run y codex or y claude to start the Y wrapper. Run y setup codex or y setup claude to opt in to agent hooks.'
 }
 [IO.File]::WriteAllText((Join-Path $out 'y-windows.json'), ($scoop | ConvertTo-Json -Depth 10) + "`n", $encoding)
 

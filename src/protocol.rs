@@ -2,6 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::{
     env,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, Read},
     path::PathBuf,
 };
@@ -133,9 +134,18 @@ pub fn parse_hook(agent: &str, input: &[u8], no_stop: bool, entry: Option<&str>)
                     .and_then(Value::as_str)
             };
             request.tool = tool.map(|tool| clip(tool, 180));
-            request.call = field("tool_use_id")
-                .map(|id| clip(id, 200))
-                .or_else(|| serialized.as_ref().filter(|s| s.len() <= 4000).cloned());
+            request.call = if agent == "claude" {
+                // Claude Code gives the call an ID only after it runs, so match it by its input.
+                serialized.as_ref().map(|input| {
+                    let mut hasher = DefaultHasher::new();
+                    input.hash(&mut hasher);
+                    hasher.finish().to_string()
+                })
+            } else {
+                field("tool_use_id")
+                    .map(|id| clip(id, 200))
+                    .or_else(|| serialized.as_ref().filter(|s| s.len() <= 4000).cloned())
+            };
             request.body = tool_field("command")
                 .or_else(|| tool_field("patch"))
                 .or(serialized.as_deref())
@@ -202,6 +212,31 @@ mod tests {
         );
         assert!(parse_hook("claude", input("AskUserQuestion").as_bytes(), false, None).is_none());
         assert!(parse_hook("claude", input("ExitPlanMode").as_bytes(), false, None).is_none());
+    }
+
+    #[test]
+    fn a_finished_claude_call_matches_its_request() {
+        // Recorded from Claude Code 2.1.341, which adds tool_use_id only after the call runs.
+        let call = |event: &str, id: Option<&str>, command: &str| {
+            let input = json!({
+                "session_id": "one", "permission_mode": "default", "hook_event_name": event,
+                "tool_name": "Bash", "tool_use_id": id,
+                "tool_input": { "command": command, "description": "Make a file" }
+            });
+            parse_hook("claude", input.to_string().as_bytes(), false, None)
+                .unwrap()
+                .call
+        };
+        let asked = call("PermissionRequest", None, "touch made.txt");
+        assert!(asked.is_some());
+        assert_eq!(
+            asked,
+            call("PostToolUse", Some("toolu_1"), "touch made.txt")
+        );
+        assert_ne!(
+            asked,
+            call("PostToolUse", Some("toolu_2"), "touch other.txt")
+        );
     }
 
     #[test]

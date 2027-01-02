@@ -1,12 +1,12 @@
 [package]
 name = "y"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 description = "A standalone terminal wrapper and Windows tray app for approvals"
 repository = "https://github.com/seaweed8888/y"
 license = "MIT"
 default-run = "y-desktop"
-include = ["/src/**", "/assets/Y.manifest", "/build.rs", "/setup.ps1", "/skills/y-windows/SKILL.md", "/LICENSE", "/README.md"]
+include = ["/src/**", "/assets/Y.manifest", "/build.rs", "/setup.ps1", "/skills/*/y-windows/SKILL.md", "/LICENSE", "/README.md"]
 
 [[bin]]
 name = "y-desktop"

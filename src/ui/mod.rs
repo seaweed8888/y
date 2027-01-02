@@ -844,7 +844,7 @@ impl App {
             D_COPY => {
                 if let Some(view) = &self.dashboard {
                     let success = clipboard(view.window, &setup_command());
-                    view.set(D_HINT, if success { "Copied. Run the command in PowerShell, then trust the Y hooks in Codex using /hooks." }
+                    view.set(D_HINT, if success { "Copied. Run the command in PowerShell. For Codex, then trust the Y hooks using /hooks." }
                         else { "Clipboard busy. Select the command and press Ctrl+C to copy it." });
                 }
                 return true;
@@ -1006,7 +1006,7 @@ fn setup_command() -> String {
             .map(|folder| folder.join("setup.ps1"))
             .find(|candidate| candidate.is_file())
     }) else {
-        return "y setup codex".into();
+        return "y setup codex; y setup claude".into();
     };
     format!(
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{}'",

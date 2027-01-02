@@ -1,55 +1,48 @@
 use std::{
     env, fs,
     io::{self, BufRead},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use serde_json::Value;
 
-/// Reads the level that the agent running this command recorded in its session log.
+/// Reads the level of the agent that runs this command.
 pub fn current() -> io::Result<String> {
-    let level = if let Ok(thread) = env::var("CODEX_THREAD_ID") {
-        let log = session_log(
-            "CODEX_HOME",
-            ".codex",
-            "sessions",
-            &format!("-{thread}.jsonl"),
-        )?;
-        last_entry(&log, "turn_context")?.and_then(|turn| level(&turn["payload"]))
-    } else if let Ok(session) = env::var("CLAUDE_CODE_SESSION_ID") {
-        let name = format!("{session}.jsonl");
-        let log = session_log("CLAUDE_CONFIG_DIR", ".claude", "projects", &name)?;
-        last_entry(&log, "permission-mode")?
-            .and_then(|entry| Some(claude_level(entry["permissionMode"].as_str()?)))
-    } else {
-        return Err(io::Error::other(
-            "submit $y-perms in Codex or Claude Code to read its level",
-        ));
-    };
-    level.ok_or_else(|| io::Error::other("the session has no permission level yet"))
+    if let Ok(thread) = env::var("CODEX_THREAD_ID") {
+        return codex(&thread);
+    }
+    // Claude Code's log lags behind a change of mode, so ask the wrapper what the screen shows.
+    let mode = crate::pty::shown_mode()?.ok_or_else(|| {
+        io::Error::other(
+            "submit $y-perms in Codex or /y-perms in a y claude session to read its level",
+        )
+    })?;
+    Ok(claude_level(&mode))
 }
 
-fn last_entry(log: &Path, kind: &str) -> io::Result<Option<Value>> {
-    let marker = format!("\"{kind}\"");
-    let mut last = None;
+/// Reads the level that a Codex session recorded in its log.
+fn codex(thread: &str) -> io::Result<String> {
+    let log = session_log(&format!("-{thread}.jsonl"))?;
+    let mut turn = None;
     for line in io::BufReader::new(fs::File::open(log)?).lines() {
         let line = line?;
-        if line.contains(&marker)
+        if line.contains("\"turn_context\"")
             && let Ok(entry) = serde_json::from_str::<Value>(&line)
-            && entry["type"] == kind
+            && entry["type"] == "turn_context"
         {
-            last = Some(entry);
+            turn = Some(entry);
         }
     }
-    Ok(last)
+    turn.and_then(|turn| level(&turn["payload"]))
+        .ok_or_else(|| io::Error::other("the session has no permission level yet"))
 }
 
-fn session_log(variable: &str, home: &str, sessions: &str, suffix: &str) -> io::Result<PathBuf> {
-    let home = env::var_os(variable)
+fn session_log(suffix: &str) -> io::Result<PathBuf> {
+    let home = env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|user| user.join(home)))
-        .ok_or_else(|| io::Error::other("the agent's home folder is unavailable"))?;
-    let mut folders = vec![home.join(sessions)];
+        .or_else(|| env::home_dir().map(|home| home.join(".codex")))
+        .ok_or_else(|| io::Error::other("the Codex home folder is unavailable"))?;
+    let mut folders = vec![home.join("sessions")];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
@@ -63,18 +56,24 @@ fn session_log(variable: &str, home: &str, sessions: &str, suffix: &str) -> io::
     Err(io::Error::other("the session log is unavailable"))
 }
 
-/// Names the mode as Claude Code does.
-fn claude_level(mode: &str) -> String {
-    match mode {
-        "default" => "Manual",
-        "acceptEdits" => "Accept edits",
-        "plan" => "Plan",
-        "auto" => "Auto",
-        "dontAsk" => "Don't ask",
-        "bypassPermissions" => "Bypass permissions",
-        other => other,
+/// Names a mode from the status line as Claude Code's documentation does.
+pub fn claude_level(mode: &str) -> String {
+    let name = mode.trim_end_matches(" mode");
+    name[..1].to_uppercase() + &name[1..]
+}
+
+#[test]
+fn names_every_claude_mode() {
+    for (mode, level) in [
+        ("manual mode", "Manual"),
+        ("accept edits", "Accept edits"),
+        ("plan mode", "Plan"),
+        ("auto mode", "Auto"),
+        ("don't ask", "Don't ask"),
+        ("bypass permissions", "Bypass permissions"),
+    ] {
+        assert_eq!(claude_level(mode), level);
     }
-    .into()
 }
 
 /// Names the level as Codex's permission menu does. Other combinations are custom.

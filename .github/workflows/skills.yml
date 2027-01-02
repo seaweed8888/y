@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  skills:
+  codex:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -23,4 +23,19 @@ jobs:
       - name: Run every skill command in Codex
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
-        run: cargo test --locked --test skill_commands -- --include-ignored --test-threads 2
+        run: cargo test --locked --test codex_commands -- --include-ignored --test-threads 2
+  claude:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - name: Install Claude Code
+        run: npm install --global @anthropic-ai/claude-code@2.1.358
+      - name: Run every skill command and approval in Claude Code
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+        run: cargo test --locked --test claude_commands -- --include-ignored --test-threads 2

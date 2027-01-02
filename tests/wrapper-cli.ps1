@@ -25,6 +25,10 @@ $test = Join-Path $out ('wrapper-cli-test-' + [Guid]::NewGuid().ToString('N'))
     ':unwrapped'
     'powershell.exe -NoProfile -File "%Y_TEST_CODEX_FIXTURE%" %*'
 ))
+[IO.File]::WriteAllLines((Join-Path $test 'claude.cmd'), @(
+    '@echo off'
+    'powershell.exe -NoProfile -File "%Y_TEST_CLAUDE_FIXTURE%" %*'
+))
 
 function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex', [string]$Path, [int]$ExpectedExit = 0, [string]$InputText) {
     $Cli = (Resolve-Path -LiteralPath $Cli).Path
@@ -35,7 +39,8 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
         $resolved = (Get-Command y -CommandType Application | Select-Object -First 1).Source
         if ($resolved -ne $Cli) { throw "$Label resolved y.exe to '$resolved' instead of '$Cli'." }
 
-        if ($Arguments -ceq 'codex') {
+        $plain = $Arguments -cin @('codex', 'claude')
+        if ($plain) {
             $reported = & y --version
             if ($LASTEXITCODE -ne 0 -or $reported -cne "y $version") {
                 throw "$Label expected y $version but resolved '$reported' at '$resolved'."
@@ -52,8 +57,11 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
         $info.EnvironmentVariables.Remove('Y_PTY_CONTROL')
         $info.EnvironmentVariables.Remove('Y_APPROVAL_LOG')
         $approvalLog = Join-Path $test ([Guid]::NewGuid().ToString('N') + '.jsonl')
-        if ($Arguments -ceq 'codex') { $info.EnvironmentVariables['Y_APPROVAL_LOG'] = $approvalLog }
+        if ($plain) { $info.EnvironmentVariables['Y_APPROVAL_LOG'] = $approvalLog }
         $info.EnvironmentVariables['Y_TEST_CODEX_FIXTURE'] = Join-Path $PSScriptRoot 'fixtures\codex.ps1'
+        $info.EnvironmentVariables['Y_TEST_CLAUDE_FIXTURE'] = Join-Path $PSScriptRoot 'fixtures\claude.ps1'
+        # A shell inside Codex passes this on, and y claude must not.
+        $info.EnvironmentVariables['CODEX_THREAD_ID'] = 'test-thread'
         $process = [Diagnostics.Process]::Start($info)
         try {
             $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -72,10 +80,10 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
             if ($process.ExitCode -ne $ExpectedExit -or !$output.Contains('Y_WRAPPER_TEST_PASSED')) {
                 throw "$Label failed ($($process.ExitCode)). $output $($stderr.Result)"
             }
-            if ($Arguments -ceq 'codex') {
+            if ($plain) {
                 $entries = @(Get-Content -LiteralPath $approvalLog | ConvertFrom-Json)
                 if ($entries.Count -ne 1 -or $entries[0].event -cne 'approval_submitted' -or $entries[0].source -cne 'automatic') {
-                    throw "$Label did not log exactly one automatic approval from plain y codex."
+                    throw "$Label did not log exactly one automatic approval from plain y $Arguments."
                 }
             }
         } finally {
@@ -84,6 +92,12 @@ function Test-YWrapper([string]$Label, [string]$Cli, [string]$Arguments = 'codex
         "$Label passed."
     } finally {
         $env:Path = $priorPath
+    }
+}
+
+function Test-Agents([string]$Label, [string]$Cli, [string]$Path) {
+    foreach ($agent in 'codex', 'claude') {
+        Test-YWrapper "$Label y $agent" $Cli $agent -Path $Path
     }
 }
 
@@ -130,15 +144,17 @@ function Test-PackageManagerWrapper([string]$Label, [string]$Cli, [string]$Upgra
         throw "$Label did not install the y-desktop alias."
     }
     if ($UpgradePath) {
-        Test-YWrapper "$Label y codex on the existing PATH" $Cli -Path $UpgradePath
-        Test-YWrapper "$Label y codex in a fresh shell" $Cli -Path (Get-RegisteredPath)
+        Test-Agents "$Label on the existing PATH" $Cli $UpgradePath
+        Test-Agents "$Label in a fresh shell" $Cli (Get-RegisteredPath)
     } else {
-        Test-YWrapper "$Label y codex" $Cli
+        Test-Agents $Label $Cli
     }
 }
 
 function Test-ApprovalScenarios([string]$Label, [string]$Cli) {
-    Test-YWrapper "$Label y codex" $Cli
+    Test-Agents $Label $Cli
+    Test-YWrapper "$Label y claude approvals, questions, levels, and session control" $Cli 'claude approvals "words with spaces"'
+    Test-YWrapper "$Label y claude with explicit --to-all" $Cli 'claude --to-all approvals "words with spaces"'
     Test-YWrapper "$Label console output with redirected input" $Cli 'codex console'
     Test-YWrapper "$Label Y all on at launch and session control" $Cli 'codex approvals "words with spaces"'
     Test-YWrapper "$Label explicit --to-all and --no-daemon" $Cli 'codex --to-all --no-daemon approvals "words with spaces"'
@@ -175,7 +191,7 @@ if ($Installer -eq 'Cargo') {
     cargo install --locked --git $gitUrl @sourceRevision --root $cargo --target-dir $targetDir
     if ($LASTEXITCODE) { throw 'Cargo Git install failed.' }
     if ($UpgradeFrom) {
-        Test-YWrapper 'Cargo upgrade y codex on the existing PATH' $cargoCli -Path $cargoPath
+        Test-Agents 'Cargo upgrade on the existing PATH' $cargoCli $cargoPath
     }
     if (!(Test-Path -LiteralPath (Join-Path $cargo 'bin\y-desktop.exe') -PathType Leaf)) {
         throw 'Cargo did not install y-desktop.'
@@ -197,14 +213,14 @@ if ($Installer -eq 'ZIP') {
         if ($UpgradeFrom) {
             $portablePath = Get-UpgradePath $portableCli (Get-RegisteredPath)
             Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
-            Test-YWrapper 'ZIP upgrade y codex on the existing PATH' $portableCli -Path $portablePath
+            Test-Agents 'ZIP upgrade on the existing PATH' $portableCli $portablePath
         }
         & $portableSetup -Cli
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         if (@($userPath -split ';' | Where-Object { $_ -eq $portableBin }).Count -ne 1) {
             throw 'ZIP setup must save one copy of the bundle path in the user PATH.'
         }
-        Test-YWrapper 'ZIP install y codex in a fresh shell' $portableCli -Path (Get-RegisteredPath)
+        Test-Agents 'ZIP install in a fresh shell' $portableCli (Get-RegisteredPath)
     } finally {
         & $portableSetup -Cli -Remove
     }
@@ -212,16 +228,19 @@ if ($Installer -eq 'ZIP') {
         throw 'ZIP removal left the bundle on the user PATH.'
     }
 
-    foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $root 'skills') -Directory) {
-        $packaged = Join-Path $portable "$($skill.Name)\SKILL.md"
-        if ((Get-FileHash -LiteralPath $packaged).Hash -ne (Get-FileHash -LiteralPath (Join-Path $skill.FullName 'SKILL.md')).Hash) {
-            throw "The ZIP does not contain the current $($skill.Name) skill."
+    foreach ($agent in 'codex', 'claude') {
+        $skills = Join-Path $portable "skills\$agent"
+        foreach ($skill in Get-ChildItem -LiteralPath (Join-Path $root "skills\$agent") -Directory) {
+            $packaged = Join-Path $skills "$($skill.Name)\SKILL.md"
+            if ((Get-FileHash -LiteralPath $packaged).Hash -ne (Get-FileHash -LiteralPath (Join-Path $skill.FullName 'SKILL.md')).Hash) {
+                throw "The ZIP does not contain the current $agent $($skill.Name) skill."
+            }
         }
-    }
-    $instructions = Get-Content -Raw -LiteralPath (Join-Path $portable 'y-to-all\SKILL.md')
-    if ($instructions -cnotmatch '(?m)^name: y-to-all\r?$' -or
-        !$instructions.Contains('& $env:Y_PTY_CLI to-all') -or !$instructions.Contains('to-all off')) {
-        throw 'The packaged y-to-all skill must identify itself and document enabling and disabling Y all.'
+        $instructions = Get-Content -Raw -LiteralPath (Join-Path $skills 'y-to-all\SKILL.md')
+        if ($instructions -cnotmatch '(?m)^name: y-to-all\r?$' -or
+            !$instructions.Contains('& $env:Y_PTY_CLI to-all') -or !$instructions.Contains('to-all off')) {
+            throw "The packaged $agent y-to-all skill must identify itself and document enabling and disabling Y all."
+        }
     }
     'Packaged skills passed.'
     return

@@ -1,31 +1,27 @@
-//! Runs every Y skill command in the real Codex TUI against a local stand-in model.
-//! Needs Codex on PATH: `cargo test --test skill_commands -- --include-ignored`
+//! Runs every Codex skill command in the real Codex TUI against a local stand-in model.
+//! Needs Codex on PATH: `cargo test --test codex_commands -- --include-ignored`
 #![cfg(windows)]
+
+mod tui;
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read, Write},
-    iter,
-    net::{TcpListener, TcpStream},
-    os::windows::process::CommandExt,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    process::{Command, Stdio},
+    sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Value, json};
+use tui::Tui;
 
-const SKILLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/skills");
-const WAIT: Duration = Duration::from_secs(45);
+const SKILLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/skills/codex");
 const SKILL_MENU: &str = "enter insert";
-const DETACHED_PROCESS: u32 = 8;
 
 struct Codex {
-    child: Child,
-    stdin: ChildStdin,
-    screen: Arc<Mutex<vt100::Parser>>,
+    tui: Tui,
     outputs: mpsc::Receiver<String>,
     home: PathBuf,
 }
@@ -35,16 +31,7 @@ impl Codex {
     /// Codex draws its composer differently with colors. Only a private server inherits Y's
     /// environment.
     fn start(name: &str, background: bool) -> Self {
-        let model = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = model.local_addr().unwrap().port();
-        let (sender, outputs) = mpsc::channel();
-        thread::spawn(move || {
-            for request in model.incoming() {
-                let sender = sender.clone();
-                thread::spawn(move || answer(request.unwrap(), &sender));
-            }
-        });
-
+        let (port, outputs) = tui::serve(reply);
         let home = Path::new(env!("CARGO_TARGET_TMPDIR"))
             // The server's socket path must stay under 108 characters.
             .join(format!(
@@ -53,12 +40,7 @@ impl Codex {
                 u8::from(background)
             ));
         let workspace = home.join("workspace");
-        for skill in fs::read_dir(SKILLS).unwrap() {
-            let skill = skill.unwrap();
-            let copy = workspace.join(".agents/skills").join(skill.file_name());
-            fs::create_dir_all(&copy).unwrap();
-            fs::copy(skill.path().join("SKILL.md"), copy.join("SKILL.md")).unwrap();
-        }
+        tui::copy_skills(SKILLS, &workspace.join(".agents/skills"));
         let config = format!(
             "model = 'stand-in'\nmodel_provider = 'local'\ncheck_for_update_on_startup = false\n\
              [analytics]\nenabled = false\n\
@@ -70,99 +52,26 @@ impl Codex {
         );
         fs::write(home.join("config.toml"), config).unwrap();
 
-        // The PTY restores the registry PATH and TEMP. Set them again so Codex's sandbox stays in
-        // this folder and skips the Microsoft Store PowerShell, which it cannot start.
-        let path = env::var("PATH").unwrap();
-        let folders = path.split(';').filter(|dir| !dir.contains("WindowsApps"));
-        let y = Path::new(env!("CARGO_BIN_EXE_y")).parent().unwrap();
-        let path = iter::once(y.to_str().unwrap())
-            .chain(folders)
-            .collect::<Vec<_>>()
-            .join(";");
-        let shim = format!(
-            "@echo off\r\nset \"PATH={path}\"\r\nset \"TEMP={0}\"\r\nset \"TMP={0}\"\r\ncodex %*\r\n",
-            workspace.display()
-        );
-        fs::write(home.join("codex.cmd"), shim).unwrap();
+        let path = tui::shim("codex", &home);
         let mut command = command(Path::new(env!("CARGO_BIN_EXE_y")), &home);
         command.arg("codex");
         if background {
-            assert!(server(&home, "start"), "Could not start the Codex server");
+            assert!(
+                elevated() || server(&home, "start"),
+                "Could not start the Codex server"
+            );
             command.env("COLORTERM", "truecolor").env_remove("NO_COLOR");
         } else {
             command.arg("--no-daemon").env("NO_COLOR", "1");
         }
-        let mut child = command
-            .current_dir(workspace)
-            .env("PATH", format!("{};{path}", home.display()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // Y copies the size of its console. Without one, it uses 100 by 30 like the screen here.
-            .creation_flags(DETACHED_PROCESS)
-            .spawn()
-            .unwrap();
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(30, 100, 0)));
-        let mut stdout = child.stdout.take().unwrap();
-        let display = Arc::clone(&screen);
-        thread::spawn(move || {
-            let mut buffer = [0; 8192];
-            while let Ok(count @ 1..) = stdout.read(&mut buffer) {
-                display.lock().unwrap().process(&buffer[..count]);
-            }
-        });
+        command.current_dir(workspace).env("PATH", path);
         let codex = Self {
-            stdin: child.stdin.take().unwrap(),
-            child,
-            screen,
+            tui: Tui::start(&mut command),
             outputs,
             home,
         };
         codex.see("stand-in default");
         codex
-    }
-
-    fn wait_for(&self, goal: &str, reached: impl Fn(&vt100::Screen) -> bool) {
-        let started = Instant::now();
-        while !reached(self.screen.lock().unwrap().screen()) {
-            assert!(
-                started.elapsed() < WAIT,
-                "Codex did not show {goal}:\n{}",
-                self.screen.lock().unwrap().screen().contents()
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    fn see(&self, text: &str) {
-        self.wait_for(text, |screen| screen.contents().contains(text));
-    }
-
-    fn shows(&self, text: &str) -> bool {
-        let screen = self.screen.lock().unwrap();
-        screen.screen().contents().contains(text)
-    }
-
-    /// Types like a person at a Windows console, which sends each key press and release.
-    fn type_keys(&mut self, text: &str) {
-        for character in text.chars() {
-            let code = character as u32;
-            // Letters, Space and Enter have their own key codes. 189 is a punctuation key.
-            let key = match character {
-                '0'..='9' | 'a'..='z' | 'A'..='Z' | ' ' | '\r' => {
-                    character.to_ascii_uppercase() as u32
-                }
-                _ => 189,
-            };
-            let events = format!("\x1b[{key};0;{code};1;0;1_\x1b[{key};0;{code};0;0;1_");
-            self.stdin.write_all(events.as_bytes()).unwrap();
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn press_enter(&mut self) {
-        // Codex treats Enter right after fast input as part of a paste.
-        thread::sleep(Duration::from_millis(400));
-        self.type_keys("\r");
     }
 
     /// Submits a prompt once Codex shows it in the composer, which holds the cursor.
@@ -196,12 +105,7 @@ impl Codex {
     }
 
     fn output(&self) -> String {
-        let result = self.outputs.recv_timeout(WAIT).unwrap_or_else(|_| {
-            panic!(
-                "Codex did not run the command:\n{}",
-                self.screen.lock().unwrap().screen().contents()
-            )
-        });
+        let result = self.receive(&self.outputs);
         let (_, output) = result.split_once("Output:\n").expect(&result);
         output.replace("\r\n", "\n")
     }
@@ -226,16 +130,32 @@ impl Codex {
     }
 }
 
-fn command(program: &Path, home: &Path) -> Command {
-    let mut command = Command::new(program);
-    for (variable, _) in env::vars_os() {
-        let name = variable.to_string_lossy().to_uppercase();
-        if name.starts_with("CODEX_") || name.starts_with("Y_") {
-            command.env_remove(variable);
-        }
+impl Deref for Codex {
+    type Target = Tui;
+
+    fn deref(&self) -> &Tui {
+        &self.tui
     }
+}
+
+impl DerefMut for Codex {
+    fn deref_mut(&mut self) -> &mut Tui {
+        &mut self.tui
+    }
+}
+
+fn command(program: &Path, home: &Path) -> Command {
+    let mut command = tui::command(program);
     command.env("CODEX_HOME", home);
     command
+}
+
+/// Codex refuses its background server to administrators, which GitHub's runners are. It then
+/// starts a private server itself.
+fn elevated() -> bool {
+    let whoami = Path::new(&env::var_os("SystemRoot").unwrap()).join("System32/whoami.exe");
+    let groups = Command::new(whoami).arg("/groups").output().unwrap();
+    String::from_utf8_lossy(&groups.stdout).contains("S-1-16-12288")
 }
 
 /// Controls the background server for one test home.
@@ -257,8 +177,7 @@ fn on_each_server(name: &str, check: impl Fn(&mut Codex)) {
 
 impl Drop for Codex {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
         // Stopping the server leaves its updater, which keeps the test's output open.
         let updater = self.home.join("app-server-daemon/daemon-updater.pid");
         if let Ok(updater) = fs::read_to_string(updater) {
@@ -273,25 +192,7 @@ impl Drop for Codex {
 }
 
 /// Runs the first backticked command in the prompt or skill, then reports its output.
-fn answer(mut stream: TcpStream, outputs: &mpsc::Sender<String>) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
-        }
-        if line.trim().is_empty() {
-            break;
-        }
-        if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse().unwrap();
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-    let request: Value = serde_json::from_slice(&body).unwrap_or_default();
-
+fn reply(request: &Value, outputs: &mpsc::Sender<String>) -> Vec<Value> {
     let mut item = json!({
         "type": "message", "role": "assistant", "id": "reply",
         "content": [{ "type": "output_text", "text": "Done." }]
@@ -317,24 +218,13 @@ fn answer(mut stream: TcpStream, outputs: &mpsc::Sender<String>) {
             });
         }
     }
-    let mut events = String::new();
-    for event in [
+    vec![
         json!({ "type": "response.created", "response": { "id": "response" } }),
         json!({ "type": "response.output_item.done", "item": item }),
         json!({ "type": "response.completed", "response": { "id": "response", "usage": {
             "input_tokens": 0, "output_tokens": 0, "total_tokens": 0
         } } }),
-    ] {
-        events += &format!(
-            "event: {}\ndata: {event}\n\n",
-            event["type"].as_str().unwrap()
-        );
-    }
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{events}",
-        events.len()
-    );
+    ]
 }
 
 #[test]
@@ -381,7 +271,7 @@ fn y_perms() {
         assert_eq!(codex.perms(), "Ask for approval\n");
         // Confirm which server ran the command. Codex can fall back to a private one.
         codex.submit("Run `Write-Output \"$env:TEST_SERVER\"`");
-        assert_eq!(codex.output(), server);
+        assert_eq!(codex.output(), if elevated() { "\n" } else { server });
     }
 }
 
@@ -428,13 +318,5 @@ fn check_y_to_all(codex: &mut Codex) {
 
 #[test]
 fn every_skill_command_has_a_test() {
-    let source = include_str!("skill_commands.rs");
-    for entry in fs::read_dir(SKILLS).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        // y-windows is a guide. The others are commands.
-        if name != "y-windows" {
-            let test = format!("fn {}()", name.replace('-', "_"));
-            assert!(source.contains(&test), "{name} has no test");
-        }
-    }
+    tui::assert_skills_have_tests(SKILLS, include_str!("codex_commands.rs"));
 }

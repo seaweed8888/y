@@ -110,6 +110,11 @@ foreach ($client in $Agent) {
         $directory = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
         $target = Join-Path $directory 'settings.json'
         $events = @('SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'StopFailure', 'SessionEnd')
+        # Claude Code before 2.1.335 stops at startup to warn about a hook event that it does not know.
+        $version = if (!$Remove -and (Get-Command claude -ErrorAction SilentlyContinue)) { claude --version }
+        if ($Remove -or ("$version" -match '^(\d+\.\d+\.\d+)' -and [version]$Matches[1] -ge [version]'2.1.335')) {
+            $events += 'Interrupt'
+        }
     }
     if (!(Test-Path -LiteralPath $directory -PathType Container)) {
         if (!$ManagedFrom -or $Remove) {
@@ -198,14 +203,16 @@ foreach ($client in $Agent) {
         if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
 }
-if (!$Remove -and $Agent -contains 'Codex') {
-    if ($SkillSource) {
-        $skillDir = Join-Path $env:USERPROFILE '.agents\skills\y-windows'
-        $skill = Join-Path $skillDir 'SKILL.md'
-        if (!(Test-Path -LiteralPath $skill) -and $PSCmdlet.ShouldProcess($skill, 'Install the Y Codex skill')) {
-            [IO.Directory]::CreateDirectory($skillDir) | Out-Null
-            [IO.File]::Copy($SkillSource, $skill)
-        }
+if ($Remove) { return }
+if ($SkillSource) {
+    # y setup passes the guide for the one agent that it configures.
+    $skills = if ($Agent -contains 'Codex') { Join-Path $env:USERPROFILE '.agents\skills' } else { Join-Path $directory 'skills' }
+    $skillDir = Join-Path $skills 'y-windows'
+    $skill = Join-Path $skillDir 'SKILL.md'
+    if (!(Test-Path -LiteralPath $skill) -and $PSCmdlet.ShouldProcess($skill, 'Install the Y skill')) {
+        [IO.Directory]::CreateDirectory($skillDir) | Out-Null
+        [IO.File]::Copy($SkillSource, $skill)
     }
-    Write-Output 'In Codex, open /hooks and trust the Y entries. Restart any agent sessions that are already running.'
 }
+if ($Agent -contains 'Codex') { Write-Output 'In Codex, open /hooks and trust the Y entries.' }
+Write-Output 'Restart any agent sessions that are already running.'

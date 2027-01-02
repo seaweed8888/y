@@ -8,7 +8,8 @@ use std::{
 };
 
 const SCRIPT: &str = include_str!("../../../setup.ps1");
-const SKILL: &str = include_str!("../../../skills/y-windows/SKILL.md");
+const CODEX_SKILL: &str = include_str!("../../../skills/codex/y-windows/SKILL.md");
+const CLAUDE_SKILL: &str = include_str!("../../../skills/claude/y-windows/SKILL.md");
 
 struct SetupFiles(PathBuf);
 
@@ -70,9 +71,14 @@ fn configure(agent: &str, remove: bool) -> io::Result<bool> {
         .arg(env::current_exe()?);
     if remove {
         command.arg("-Remove");
-    } else if agent == "codex" {
+    } else {
         let skill = files.0.join("SKILL.md");
-        fs::write(&skill, SKILL)?;
+        let text = if agent == "codex" {
+            CODEX_SKILL
+        } else {
+            CLAUDE_SKILL
+        };
+        fs::write(&skill, text)?;
         command.arg("-SkillSource").arg(skill);
     }
     Ok(command.status()?.success())
