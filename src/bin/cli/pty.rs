@@ -532,6 +532,10 @@ mod command_tests {
             ("› /y-read-only", None),
             ("$y-read-only", None),
             ("› $y-read-only\r\n  and more\x1b[A", None),
+            (
+                "────\r\n› $y-read-only\r\n\r\n  and more\r\n────\x1b[2;8H",
+                None,
+            ),
             ("› $y-read-only\r\n\r\n› Ask Codex", None),
             (
                 "────\r\n› $y-read-only\r\n────\r\n  status\x1b[2A",
@@ -782,13 +786,28 @@ fn composer(screen: &vt100::Screen, agent: Agent) -> Option<String> {
     let start = rows[..=cursor]
         .iter()
         .rposition(|row| row.trim_start().starts_with("› "))?;
-    // Codex draws a rule around the composer in color terminals and leaves a blank row in others.
-    let draft: Vec<&str> = rows[start..]
-        .iter()
-        .map(|row| row.trim())
-        .take_while(|row| !row.trim_matches('─').is_empty())
-        .collect();
-    (start + draft.len() > cursor).then(|| draft.join(" ")["› ".len()..].to_owned())
+    // A framed composer can contain blank lines. The lower rule ends the draft.
+    let frame_rule = start
+        .checked_sub(1)
+        .map(|above| rows[above].trim_end())
+        .filter(|rule| !rule.is_empty() && rule.trim_start().trim_matches('─').is_empty());
+    let draft_rows = &rows[start..];
+    let end = if let Some(rule) = frame_rule {
+        draft_rows.iter().position(|row| row.trim_end() == rule)?
+    } else {
+        draft_rows
+            .iter()
+            .position(|row| row.trim().trim_matches('─').is_empty())
+            .unwrap_or(draft_rows.len())
+    };
+    (start + end > cursor).then(|| {
+        draft_rows[..end]
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" ")["› ".len()..]
+            .to_owned()
+    })
 }
 
 /// The rules around the Claude Code composer. Claude Code indents what an agent prints, so a rule
@@ -1592,10 +1611,21 @@ impl ShellRepaint {
                 }
                 Self::Leaving => {
                     if let Some(mode) = EXIT_MODES.iter().find(|mode| rest.starts_with(mode)) {
-                        offset += mode.len();
                         if *mode == HOME {
-                            *self = Self::Restoring(shell_rows);
+                            match Self::empty_repaint(rest, HOME, BLANK_ROW) {
+                                Ok(Some(length)) => {
+                                    // The host already restored its shell, with its current wrapping.
+                                    rest[..length].fill(0);
+                                    offset += length;
+                                    *self = Self::Normal;
+                                    continue;
+                                }
+                                // Bound the lookahead so the output buffer always has room to read.
+                                Ok(None) if rest.len() < 4096 => break,
+                                _ => *self = Self::Restoring(shell_rows),
+                            }
                         }
+                        offset += mode.len();
                     } else if EXIT_MODES.iter().any(|mode| mode.starts_with(rest)) {
                         break;
                     } else {
@@ -1616,6 +1646,40 @@ impl ShellRepaint {
             }
         }
         offset
+    }
+
+    // ConPTY repaints its empty main screen before showing the cursor and printing the exit text.
+    // Report an incomplete prefix separately from a repaint that contains real output.
+    fn empty_repaint(bytes: &[u8], home: &[u8], blank_row: &[u8]) -> Result<Option<usize>, ()> {
+        let mut rest = &bytes[home.len()..];
+        while let Some(next) = rest.strip_prefix(blank_row) {
+            rest = next;
+        }
+        const POSITION: &[u8] = b"\x1b[K\x1b[";
+        const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
+        let Some(position) = rest.strip_prefix(POSITION) else {
+            return if POSITION.starts_with(rest) || blank_row.starts_with(rest) {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        };
+        let Some(end) = position
+            .iter()
+            .position(|byte| !byte.is_ascii_digit() && *byte != b';')
+        else {
+            return Ok(None);
+        };
+        let [b'H', after @ ..] = &position[end..] else {
+            return Err(());
+        };
+        if after.starts_with(SHOW_CURSOR) {
+            Ok(Some(bytes.len() - after.len()))
+        } else if SHOW_CURSOR.starts_with(after) {
+            Ok(None)
+        } else {
+            Err(())
+        }
     }
 }
 
@@ -1656,6 +1720,26 @@ fn alternate_screen_repaint_keeps_shell_rows_above_the_inherited_cursor() {
     assert_eq!(
         parser.screen().contents(),
         "shell line one\nshell line two\nResume"
+    );
+}
+
+#[test]
+fn empty_alternate_screen_repaint_leaves_the_host_cursor_after_reflow() {
+    let mut repaint = ShellRepaint::Normal;
+    let mut parser = vt100::Parser::new(8, 30, 0);
+    parser.process(b"shell line one\r\nwrapped part\r\nshell line two\r\n\x1b[?1049h");
+    let bytes = b"\x1b[?1049l\x1b[?2004l\x1b]7501;state=clear\x1b\\\x1b[H\x1b[K\r\n\x1b[K\r\n\x1b[K\x1b[3;1H\x1b[?25hResume";
+    let mut buffer = Vec::new();
+    for chunk in bytes.chunks(2) {
+        buffer.extend_from_slice(chunk);
+        let ready = repaint.preserve(&mut buffer, 2);
+        parser.process(&buffer[..ready]);
+        buffer.drain(..ready);
+    }
+    assert!(buffer.is_empty());
+    assert_eq!(
+        parser.screen().contents(),
+        "shell line one\nwrapped part\nshell line two\nResume"
     );
 }
 
